@@ -1002,15 +1002,26 @@ class NumistaRpcBridge {
   }
 
   async getTransaction(txHash) {
-    try {
-      const result = await this._daemonRaw('get_transactions', {
-        txs_hashes: [txHash],
-        decode_as_json: true
-      });
-      return result.txs?.[0] || null;
-    } catch {
-      return null;
+    const result = await this._daemonRaw('get_transactions', {
+      txs_hashes: [txHash],
+      decode_as_json: true
+    });
+    if (result.status && result.status !== 'OK') {
+      throw new Error(`Daemon transaction lookup failed: ${result.status}`);
     }
+    const tx = result.txs?.[0];
+    if (!tx) return null;
+    if (typeof tx.tx_hash !== 'string' || tx.tx_hash.toLowerCase() !== txHash.toLowerCase()) {
+      throw new Error('Daemon returned an invalid transaction hash');
+    }
+    const decoded = tx.as_json ? JSON.parse(tx.as_json) : null;
+    return {
+      ...tx,
+      txHash: tx.tx_hash,
+      blockHeight: tx.in_pool ? null : (tx.block_height ?? null),
+      confirmations: tx.confirmations ?? null,
+      fee: decoded?.rct_signatures?.txnFee ?? null
+    };
   }
 
   async getPeers() {
@@ -1052,7 +1063,7 @@ class NumistaRpcBridge {
   }
 
   async getAlternateChains() { return this._daemonJsonRpc('get_alternate_chains'); }
-  async getMinerData() { return this._daemonRaw('get_miner_data'); }
+  async getMinerData() { return this._daemonJsonRpc('get_miner_data'); }
 
   async getMiningStatus() {
     try { return await this._daemonRaw('mining_status'); }

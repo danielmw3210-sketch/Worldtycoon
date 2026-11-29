@@ -7,6 +7,15 @@ import { buildingSprite, metalAssetSprite, resourceIcon } from './sprites';
 const METALS = ['silver', 'gold'];
 const RESOURCE_ORDER = ['wood', 'iron', 'tin', 'copper', 'silver', 'gold'];
 const FORM_LABELS = { coin: 'Coin', bar: 'Bar' };
+const STORAGE_PER_LODGE_LEVEL = 250;
+
+function hourlyRate(plot, resource) {
+  const lodge = Math.max(1, Number(plot?.building?.level) || 1);
+  const base = resource === 'wood' ? 5 : 0;
+  return base + (plot?.structures || [])
+    .filter(structure => structure.resource === resource)
+    .reduce((sum, structure) => sum + Number(structure.outputPerHour || 0) * Math.max(1, Number(structure.level) || 1) * lodge, 0);
+}
 
 export default function ResourceManagementModal() {
   const {
@@ -144,7 +153,8 @@ export default function ResourceManagementModal() {
                     <GameSprite sprite={resourceIcon(stockResource)} className="game-art--small" />
                     <div className="min-w-0">
                       <div className="text-[10px] uppercase tracking-wide text-slate-400">{stockResource}</div>
-                      <div className="font-mono font-bold text-emerald-200">{Number(amount || 0).toFixed(3)}</div>
+                      <div className="font-mono font-bold text-emerald-200">{Number(amount || 0).toFixed(3)}<span className="text-[9px] text-slate-400 font-normal"> / {STORAGE_PER_LODGE_LEVEL * Math.max(1, Number(plot.building?.level) || 1)}</span></div>
+                      {hourlyRate(plot, stockResource) > 0 ? <div className="text-[9px] text-emerald-300/80">+{hourlyRate(plot, stockResource).toFixed(1)}/h</div> : null}
                       {selectable ? <div className="text-[9px] text-amber-300/80">{selected ? 'selected for minting' : 'tap to mint'}</div> : null}
                     </div>
                   </Card>

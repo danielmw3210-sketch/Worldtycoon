@@ -375,6 +375,13 @@ export default function MapView() {
           const icon = L.divIcon({ className: 'army-map-icon', html: `<span title="${String(army.name).replace(/[<>"&]/g, '')}" style="display:grid;place-items:center;width:27px;height:27px;border:2px solid #fecaca;border-radius:50%;background:#991b1b;color:white;font-size:15px;box-shadow:0 0 12px #ef4444aa">⚔</span>`, iconSize: [27, 27], iconAnchor: [13, 13] });
           L.marker(position, { icon, keyboard: false }).bindTooltip(`${army.name} · ${army.status}`).addTo(armyLayerRef.current);
         }
+        for (const plot of plots) {
+          if (!plot.siege || !plot.coords) continue;
+          const mine = plot.siege.attacker === user.username;
+          L.circleMarker(plot.coords, { radius: 16, color: mine ? '#fb7185' : '#f59e0b', weight: 3, fillOpacity: 0.12, dashArray: '4 4' })
+            .bindTooltip(`${plot.name || plot.id} · under siege by @${plot.siege.attacker}${plot.siege.nextBattleAt ? ` · next battle ${new Date(plot.siege.nextBattleAt).toLocaleTimeString()}` : ''}`)
+            .addTo(armyLayerRef.current);
+        }
       } catch { /* movement markers are best-effort while the backend is offline */ }
     };
     drawArmies();

@@ -32,6 +32,10 @@ Numista mainnet asset and wallet RPCs, with separate simulation and testnet mode
   resource as a fungible Numista asset, or issue silver and gold as coins or
   bars. Stock is reserved while the transaction is pending and restored if it
   definitively fails.
+- **Administrator dashboard:** Shows the active network/readiness, in-game and
+  native NUM supply and treasury balance, and aggregate plot prices in NUM with
+  GBP launch-reference estimates. Plot asking/base totals are not market values,
+  and the GBP reference is not live liquidity or a redemption quote.
 - **Other game systems:** Peerage, castles, town-hall taxes, banking, stocks,
   auctions, coin collections, account/deed views, and blockchain explorers.
 - **Mining:** A RandomX worker can connect to a configured Stratum endpoint;
@@ -83,6 +87,18 @@ have not been established. Do not use resource or metal minting with real
 funds until these issues are resolved and live chain behavior is validated.
 Resource and metal minting is disabled on mainnet for this reason; simulation
 and live testnet remain available.
+
+## Project structure
+
+- `server/index.js` configures the app, webhook, shared helpers, and startup.
+  Other API endpoints are grouped by feature in `server/routes/`.
+- `server/data/store.js` owns game state, persistence, simulation, and job
+  settlement. Settlement, marketplace, economy, coin, resource, equipment,
+  and military methods are composed from modules in `server/data/`.
+- `server/numista/`, `server/mining/`, and `server/payment/` contain the chain,
+  mining, and payment integrations.
+- `src/components/` contains the game UI; `src/context/GameContext.jsx` shares
+  game state, and `src/context/useMining.js` owns the browser mining lifecycle.
 
 ## Requirements
 

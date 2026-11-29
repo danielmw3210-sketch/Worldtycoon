@@ -71,6 +71,10 @@ export default function BlockExplorerModal() {
           setTxDetails({ type: 'tx', data });
           return;
         }
+        if (res.status !== 404) {
+          const data = await res.json();
+          throw new Error(data.error || 'Transaction lookup unavailable');
+        }
         // Fallback: search as Block Hash
         const blockRes = await fetch(`/api/explorer/block/${encodeURIComponent(query)}`);
         if (blockRes.ok) {
@@ -239,16 +243,18 @@ export default function BlockExplorerModal() {
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">Block Inclusion:</span>
                     <span className="text-white">
-                      {txDetails.data.blockHeight ? `#${txDetails.data.blockHeight}` : 'In Mempool (Pending)'}
+                      {txDetails.data.blockHeight != null ? `#${txDetails.data.blockHeight}` : 'In Mempool (Pending)'}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">Confirmations:</span>
-                    <span className="text-emerald-400 font-bold">{txDetails.data.confirmations || 0}</span>
+                    <span className="text-emerald-400 font-bold">{txDetails.data.confirmations ?? 'Unavailable'}</span>
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">Fee:</span>
-                    <span className="text-slate-300">{(txDetails.data.fee / 1e12).toFixed(6)} NUM</span>
+                    <span className="text-slate-300">
+                      {txDetails.data.fee != null ? `${(txDetails.data.fee / 1e12).toFixed(6)} NUM` : 'Unavailable'}
+                    </span>
                   </div>
                 </div>
               ) : (

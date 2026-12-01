@@ -1,0 +1,32 @@
+name: Build Windows online installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: Public HTTPS origin of the shared game server
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run test:desktop
+      - run: npm run desktop:build:online:win
+        env:
+          WORLD_TYCOON_SERVER_URL: ${{ inputs.server_url }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Worldtycoon-Windows-online-installer
+          path: steam-build/online/*.exe
+          if-no-files-found: error

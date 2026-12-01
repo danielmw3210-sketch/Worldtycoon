@@ -191,6 +191,8 @@ RPC details. Its testnet scripts and ports are not mainnet configuration.
 | `npm run dev` | Start the Vite development frontend on port 5173 |
 | `npm run server` | Start the Express API server (default port 3001) |
 | `npm run build` | Create the production frontend in `dist/` |
+| `npm run desktop:build:online:win` | Build a Windows installer for a configured shared HTTPS server |
+| `npm run test:desktop` | Check online installer URL configuration |
 | `npm start` | Start the Express server |
 | `npm run test:simulated-e2e` | Run the simulated signup-to-conquest and regression suite |
 
@@ -237,6 +239,40 @@ The external blockchain E2E script is intentionally opt-in because it changes
 wallet labels and submits transactions. Run it only against a controlled test
 environment with explicit `BASE_URL`, `TEST_PW`, and `NUMISTA_ADMIN_PASSWORD`
 environment variables.
+
+## Windows online installer
+
+The online installer is a desktop window for **one shared, hosted game**. It
+does not run a local server or include a private wallet; the server supplies
+the game UI, accounts and world. Players need internet access. The existing
+`steam:build:*` commands instead package the separate local simulated game.
+
+Before building, make the VPS game server publicly reachable over HTTPS with
+a valid certificate, and back up its existing game, account, ledger and queue
+data. A Tailscale-only address is not reachable by the public. Keep the node
+and wallet RPCs private; do not put credentials in the server URL. Review the
+experimental-software and transaction recovery warnings above before any
+public launch or use of real funds.
+
+On Windows, after `npm ci`, build an x64 installer in PowerShell:
+
+```powershell
+$env:WORLD_TYCOON_SERVER_URL = "https://game.example.com"
+npm run desktop:build:online:win
+```
+
+Replace the example with the actual public HTTPS origin, without a path. The
+installer is written to `steam-build/online/`. Alternatively, run the **Build
+Windows online installer** GitHub Actions workflow manually and enter the
+server origin; download the installer from the workflow run's artifacts.
+After testing it on Windows, attach the `.exe` to a GitHub Release and share
+that release link. The workflow does not publish a release automatically.
+The installer is unsigned unless signing is configured separately, so Windows
+SmartScreen may warn players. Changing the server URL requires a new installer;
+the hosted game's frontend must also be built and deployed on the server.
+
+External HTTPS links, including payment checkout, open in the default browser;
+returning from checkout does not automatically reopen the desktop window.
 
 ## Project layout
 

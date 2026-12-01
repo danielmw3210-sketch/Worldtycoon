@@ -1,0 +1,86 @@
+{
+  "assetId": "75c661210873275a4adc6cdeaeb2f3e8a839776741522818aedec5ddc4824541",
+  "metadataHash": "e1dd4a7f7999f9e7f48d39197938ff63e21642b5815184900a9ed81441d29766",
+  "metadata": {
+    "app": "townforge-numista",
+    "schema": "townforge.numista.battle/v1",
+    "battleId": "df398fb9-91d2-4bc6-93f9-235d704d4121",
+    "randomSeed": "a65f7bfb605df830c55f2f307c0c337bd314c31297bdcf383c3dce277a0fcc2e",
+    "at": "2026-11-28T00:56:02.837Z",
+    "attacker": "danie",
+    "defender": "mercantile",
+    "armyId": "7974d724-dfa7-4978-88b1-6588dac0a609",
+    "plotId": "UK-0004",
+    "attackerRoster": [
+      {
+        "id": "af81beab-ffb2-4365-8273-0853f020599f",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      }
+    ],
+    "defenderRoster": [
+      {
+        "id": "c08b378a-8ad3-4dc3-985a-b2bd511a9125",
+        "type": "levy",
+        "hp": 112,
+        "maxHp": 112,
+        "attack": 6,
+        "defense": 2,
+        "weapon": null,
+        "armor": null,
+        "helmet": {
+          "key": "iron_helmet",
+          "defense": 3,
+          "hpBonus": 12,
+          "health": 90,
+          "maxHealth": 90
+        }
+      }
+    ],
+    "defenderState": {
+      "controller": "mercantile",
+      "garrison": 0,
+      "fortificationLevel": 0,
+      "plotHealth": 100,
+      "maxHealth": 100
+    },
+    "attackerPower": 12,
+    "defenderPower": 11,
+    "plotHealthBefore": 100,
+    "plotDamage": 6,
+    "garrisonDamage": 0,
+    "casualtyEvents": [
+      {
+        "side": "attacker",
+        "soldierId": "af81beab-ffb2-4365-8273-0853f020599f",
+        "damage": 61,
+        "killed": false
+      }
+    ],
+    "equipmentWear": [
+      {
+        "side": "attacker",
+        "soldierId": "af81beab-ffb2-4365-8273-0853f020599f",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "defender",
+        "soldierId": "c08b378a-8ad3-4dc3-985a-b2bd511a9125",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 1
+      }
+    ],
+    "captured": false,
+    "isCastle": false,
+    "survivors": 1
+  }
+}

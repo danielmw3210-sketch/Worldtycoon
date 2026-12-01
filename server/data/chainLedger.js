@@ -16,12 +16,10 @@ import { CURRENCY_ASSET_TYPE, toUnits } from '../data/deedRegistry.js';
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { CONFIG } from '../config.js';
+import { dataPath } from './dataPaths.js';
 import { NUM_ASSET_ID, fromUnits } from '../data/deedRegistry.js';
 import { userManager } from '../data/users.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function round(n, places = 6) {
   return +(Number(n) || 0).toFixed(places);
@@ -30,7 +28,7 @@ function round(n, places = 6) {
 class ChainLedger {
   constructor({ adapter = null, file } = {}) {
     this.adapter = adapter;
-    this.file = file || process.env.NUMISTA_LEDGER_FILE || path.join(__dirname, '..', 'data', 'ledgerState.json');
+    this.file = file || process.env.NUMISTA_LEDGER_FILE || dataPath('ledgerState.json');
     this.state = {
       bootstrapped: false,
       balances: {},

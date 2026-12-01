@@ -1,5 +1,5 @@
 {
-  "savedAt": "2026-11-27T19:38:37.743Z",
+  "savedAt": "2026-11-28T01:32:34.113Z",
   "users": [
     {
       "username": "danie",
@@ -39,8 +39,8 @@
       "role": "user",
       "createdAt": "2026-11-25T15:29:22.015Z",
       "wallet": {
-        "balance": 3474.953,
-        "unlockedBalance": 3474.953,
+        "balance": 3494.7507,
+        "unlockedBalance": 3494.7507,
         "pendingBalance": 0,
         "lockedBalance": 0,
         "transfers": [

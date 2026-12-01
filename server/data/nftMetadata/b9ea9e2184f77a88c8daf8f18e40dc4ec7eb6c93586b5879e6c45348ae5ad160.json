@@ -1,0 +1,16 @@
+{
+  "assetId": "b9ea9e2184f77a88c8daf8f18e40dc4ec7eb6c93586b5879e6c45348ae5ad160",
+  "metadataHash": "93eb94ae422d489d3e902e0bf950cbd875cb1dd4b4956db47b0e36658cf7f787",
+  "metadata": {
+    "app": "goldnumista",
+    "schema": "goldnumista.plot-metal/v1",
+    "name": "Silver coin",
+    "originPlotId": "UK-0005",
+    "plotName": "Ironthorpe Green",
+    "issuer": "danie",
+    "metal": "silver",
+    "form": "coin",
+    "purity": 0.999,
+    "unit": "0.001 fine grams"
+  }
+}

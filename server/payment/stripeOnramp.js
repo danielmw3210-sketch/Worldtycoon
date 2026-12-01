@@ -1,11 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { CONFIG } from '../config.js';
+import { dataPath } from '../data/dataPaths.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_ORDERS_FILE = path.join(__dirname, '..', 'data', 'stripeOrders.json');
+const DEFAULT_ORDERS_FILE = dataPath('stripeOrders.json');
 const SIGNATURE_TOLERANCE_SECONDS = 300;
 
 function cleanAmount(value) {

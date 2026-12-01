@@ -1,0 +1,34 @@
+{
+  "assetId": "c8072649c494be5ff9c1a46d8250b193ac022129faae181d1291d42116cafaad",
+  "metadataHash": "f522ea0fd77f7f91d9a7cffa003d0f4dea9ce823cb0d9aa483f5e063c4b8e308",
+  "metadata": {
+    "app": "townforge-numista",
+    "schema": "townforge.numista.deed/v1",
+    "gridVersion": "uk-numista-2026-11-v2",
+    "gridSeed": 20261119,
+    "plotId": "UK-0005",
+    "name": "Ironthorpe Green",
+    "label": "E-1",
+    "region": "South West England",
+    "coords": [
+      49.965,
+      -7.083659
+    ],
+    "bounds": [
+      [
+        49.9,
+        -7.195456
+      ],
+      [
+        50.03,
+        -6.971863
+      ]
+    ],
+    "rarity": 1,
+    "rarityKey": "common",
+    "rarityName": "Common",
+    "price": 50,
+    "buildingType": "peasant_lodge",
+    "image": "https://townforge.local/deeds/UK-0005.png"
+  }
+}

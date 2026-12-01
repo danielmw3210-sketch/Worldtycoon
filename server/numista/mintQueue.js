@@ -14,10 +14,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import { CONFIG } from '../config.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { dataPath } from '../data/dataPaths.js';
 
 const ACTIVE_STATUSES = new Set(['queued', 'confirming', 'reverting']);
 const TERMINAL_STATUSES = new Set(['confirmed', 'reverted', 'failed', 'revert_failed']);
@@ -29,7 +27,7 @@ function nowIso() {
 class MintQueue {
   constructor({ adapter, file, pollMs = CONFIG.CHAIN.POLL_MS, timeoutMs = CONFIG.CHAIN.TX_TIMEOUT_MS } = {}) {
     this.adapter = adapter;
-    this.file = file || process.env.NUMISTA_QUEUE_FILE || path.join(__dirname, '..', 'data', 'mintQueue.json');
+    this.file = file || process.env.NUMISTA_QUEUE_FILE || dataPath('mintQueue.json');
     this.pollMs = pollMs;
     this.timeoutMs = Math.max(Number(timeoutMs) || 0, 86_400_000);
     this.jobs = [];

@@ -9,11 +9,10 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { fileURLToPath } from 'url';
 import { CONFIG } from '../config.js';
+import { dataPath } from './dataPaths.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const USERS_FILE = process.env.NUMISTA_USERS_FILE || path.join(__dirname, 'users.json');
+const USERS_FILE = process.env.NUMISTA_USERS_FILE || dataPath('users.json');
 
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
 const configuredSessionSecret = process.env.NUMISTA_SESSION_SECRET;

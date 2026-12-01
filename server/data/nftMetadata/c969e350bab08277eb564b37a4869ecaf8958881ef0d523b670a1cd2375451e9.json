@@ -1,0 +1,79 @@
+{
+  "assetId": "c969e350bab08277eb564b37a4869ecaf8958881ef0d523b670a1cd2375451e9",
+  "metadataHash": "2049c76482f2bbe8f61d18d1d768846609d7b42b915a6804cd5e20b401012a1e",
+  "metadata": {
+    "app": "townforge-numista",
+    "schema": "townforge.numista.battle/v1",
+    "battleId": "0783c9c0-d393-4fd9-a434-2886de701900",
+    "randomSeed": "a430955dffd90942d620a518ffda2681e6f673bff59de227e4237c6056609ce7",
+    "at": "2026-11-28T00:57:17.840Z",
+    "attacker": "danie",
+    "defender": "mercantile",
+    "armyId": "7974d724-dfa7-4978-88b1-6588dac0a609",
+    "plotId": "UK-0004",
+    "attackerRoster": [
+      {
+        "id": "af81beab-ffb2-4365-8273-0853f020599f",
+        "type": "cavalry",
+        "hp": 69,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      }
+    ],
+    "defenderRoster": [
+      {
+        "id": "c08b378a-8ad3-4dc3-985a-b2bd511a9125",
+        "type": "levy",
+        "hp": 112,
+        "maxHp": 112,
+        "attack": 6,
+        "defense": 2,
+        "weapon": null,
+        "armor": null,
+        "helmet": {
+          "key": "iron_helmet",
+          "defense": 3,
+          "hpBonus": 12,
+          "health": 89,
+          "maxHealth": 90
+        }
+      }
+    ],
+    "defenderState": {
+      "controller": "mercantile",
+      "garrison": 0,
+      "fortificationLevel": 0,
+      "plotHealth": 94,
+      "maxHealth": 100
+    },
+    "attackerPower": 12,
+    "defenderPower": 11,
+    "plotHealthBefore": 94,
+    "plotDamage": 7,
+    "garrisonDamage": 0,
+    "casualtyEvents": [],
+    "equipmentWear": [
+      {
+        "side": "attacker",
+        "soldierId": "af81beab-ffb2-4365-8273-0853f020599f",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "defender",
+        "soldierId": "c08b378a-8ad3-4dc3-985a-b2bd511a9125",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 1
+      }
+    ],
+    "captured": false,
+    "isCastle": false,
+    "survivors": 1
+  }
+}

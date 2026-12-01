@@ -1,0 +1,16 @@
+{
+  "assetId": "ee3257745770ca6f2fd9783258a7262630a25fda86e5acf3f12e6b28cb5f6371",
+  "metadataHash": "27feda7b6b6d40af4d6cc3b6b254520cecb313466721e3078b43e0d1030b4617",
+  "metadata": {
+    "app": "goldnumista",
+    "schema": "goldnumista.plot-metal/v1",
+    "name": "Silver coin",
+    "originPlotId": "UK-0018",
+    "plotName": "Ivygill Fields",
+    "issuer": "sim_d897399cd1f8294c",
+    "metal": "silver",
+    "form": "coin",
+    "purity": 0.999,
+    "unit": "0.001 fine grams"
+  }
+}

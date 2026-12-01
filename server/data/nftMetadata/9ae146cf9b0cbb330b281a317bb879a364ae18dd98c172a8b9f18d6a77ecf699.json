@@ -1,0 +1,396 @@
+{
+  "assetId": "9ae146cf9b0cbb330b281a317bb879a364ae18dd98c172a8b9f18d6a77ecf699",
+  "metadataHash": "0f87ca59aaa8e9d0651cf609160db4165075b9bf42d316eaccc4124ca978c01a",
+  "metadata": {
+    "app": "townforge-numista",
+    "schema": "townforge.numista.battle/v1",
+    "battleId": "7509d256-d532-4c31-ae75-cbd8f8f09ea2",
+    "randomSeed": "d61156ecd1cacee5fab3c4417e478f07c0bbe4aaff0c0f11056166e06d334dd4",
+    "at": "2026-11-28T01:27:46.937Z",
+    "attacker": "sim_d4ce118650a56d76",
+    "defender": "mercantile",
+    "armyId": "f1f9d074-508d-4736-85fb-cc423a7fb2a8",
+    "plotId": "UK-0064",
+    "attackerRoster": [
+      {
+        "id": "fbbc77bf-b713-4f26-8b9a-d6cd29717922",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "131f160e-4790-490d-abbc-031099012206",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "5dff9e7d-486e-403a-808c-ea1321c8008d",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "5dd7dc2f-ffcb-4eba-b04f-6689a08d112e",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "c9d02898-a3cf-4ef8-bc78-3aacc394bbb9",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "cc677798-8548-4b55-a8bd-0886ae55fc58",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "333a5e35-6041-402e-9ae9-b40ee7c6109a",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "9acba59e-ac2f-437f-ae42-cebafc9b9ba2",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "2c82a594-bbdb-47b9-9163-91721c95db94",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "cf56f7b2-8a09-425d-b292-795416fa4cf5",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "c5db0f4f-2995-48cc-937c-3a517f59d362",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "bb2b5799-cc64-43fb-b86e-a5ce5036e16e",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "2536328e-be70-42af-89a9-a9bc5cfd8191",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "c4110de0-c383-46c0-9116-8d1a3f91cf31",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "0de9206a-ec5a-449f-af7a-14d0ba8a0262",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "04d23ce2-4de1-48b1-8542-48b1c4e09427",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "4020f5e5-116b-4c73-bc5f-610080c14e17",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "f0542522-ca30-4ec2-a5a9-197091911687",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "a9db390b-529a-4a21-b4be-c184c94cde47",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      },
+      {
+        "id": "3fe9f1ad-eb6d-471e-97fe-e680a27ea79f",
+        "type": "cavalry",
+        "hp": 130,
+        "maxHp": 130,
+        "attack": 12,
+        "defense": 5,
+        "weapon": null,
+        "armor": null,
+        "helmet": null
+      }
+    ],
+    "defenderRoster": [],
+    "defenderState": {
+      "controller": "mercantile",
+      "garrison": 0,
+      "fortificationLevel": 0,
+      "plotHealth": 100,
+      "maxHealth": 100
+    },
+    "attackerPower": 240,
+    "defenderPower": 1,
+    "plotHealthBefore": 100,
+    "plotDamage": 114,
+    "garrisonDamage": 0,
+    "casualtyEvents": [],
+    "equipmentWear": [
+      {
+        "side": "attacker",
+        "soldierId": "fbbc77bf-b713-4f26-8b9a-d6cd29717922",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "131f160e-4790-490d-abbc-031099012206",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "5dff9e7d-486e-403a-808c-ea1321c8008d",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "5dd7dc2f-ffcb-4eba-b04f-6689a08d112e",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "c9d02898-a3cf-4ef8-bc78-3aacc394bbb9",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "cc677798-8548-4b55-a8bd-0886ae55fc58",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "333a5e35-6041-402e-9ae9-b40ee7c6109a",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "9acba59e-ac2f-437f-ae42-cebafc9b9ba2",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "2c82a594-bbdb-47b9-9163-91721c95db94",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "cf56f7b2-8a09-425d-b292-795416fa4cf5",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "c5db0f4f-2995-48cc-937c-3a517f59d362",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "bb2b5799-cc64-43fb-b86e-a5ce5036e16e",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "2536328e-be70-42af-89a9-a9bc5cfd8191",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "c4110de0-c383-46c0-9116-8d1a3f91cf31",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "0de9206a-ec5a-449f-af7a-14d0ba8a0262",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "04d23ce2-4de1-48b1-8542-48b1c4e09427",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "4020f5e5-116b-4c73-bc5f-610080c14e17",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "f0542522-ca30-4ec2-a5a9-197091911687",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "a9db390b-529a-4a21-b4be-c184c94cde47",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      },
+      {
+        "side": "attacker",
+        "soldierId": "3fe9f1ad-eb6d-471e-97fe-e680a27ea79f",
+        "weapon": 0,
+        "armor": 0,
+        "helmet": 0
+      }
+    ],
+    "captured": true,
+    "isCastle": false,
+    "survivors": 20
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "assetId": "b113f52e2e1d2e287755949d4759f6dc9f2d8d3f99ca12f8594aa82b8546e5a4",
+  "metadataHash": "2d060ad7363b1f172f4e66e3d4791ae1ba285cdae0f867f686944096bccdf576",
+  "metadata": {
+    "app": "goldnumista",
+    "schema": "goldnumista.plot-metal/v1",
+    "name": "Silver coin",
+    "originPlotId": "UK-0014",
+    "plotName": "Ironstead Wharf",
+    "issuer": "sim_eabe5f44042847f7",
+    "metal": "silver",
+    "form": "coin",
+    "purity": 0.999,
+    "unit": "0.001 fine grams"
+  }
+}

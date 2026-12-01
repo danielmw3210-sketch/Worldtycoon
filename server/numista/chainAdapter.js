@@ -25,6 +25,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { CONFIG } from '../config.js';
+import { dataPath } from '../data/dataPaths.js';
 import { numistaRpc } from './rpc.js';
 import {
   sha256Hex,
@@ -405,7 +406,7 @@ class ChainAdapter {
   }
 
   _startSim(reason) {
-    const simFile = CONFIG.SIM.FILE || path.join(__dirname, '..', 'data', 'simChain.json');
+    const simFile = CONFIG.SIM.FILE || dataPath('simChain.json');
     this.sim = new SimulatedChain({
       file: simFile,
       blockMs: CONFIG.SIM.BLOCK_MS,

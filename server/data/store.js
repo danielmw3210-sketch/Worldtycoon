@@ -2,8 +2,7 @@ import { randomUUID } from 'crypto';
 let DatabaseSync = null;
 try { ({ DatabaseSync } = await import('node:sqlite')); } catch { /* JSON persistence remains available on older Node runtimes. */ }
 import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { dataPath } from './dataPaths.js';
 import {
   generateGridPlots,
   generateResourceDeposits,
@@ -26,8 +25,6 @@ import {
   toUnits
 } from './deedRegistry.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
 import { TREASURY, REQUIRED_CONFIRMATIONS, FAILED_JOB_STATUSES, round, PLOT_RESOURCES, SIEGE_BATTLE_INTERVAL_MS, RESOURCE_OFFLINE_CAP_HOURS } from './gameRules.js';
 import { ResourceMethods } from './resourcesMethods.js';
 import { EquipmentMethods } from './equipmentMethods.js';
@@ -42,8 +39,8 @@ class GameStore {
     this.plots = generateGridPlots();
     this.plots.forEach(plot => { plot.maxHealth = plot.isCastle ? 1000 : 100; plot.health = plot.maxHealth; plot.fortificationLevel ||= 0; });
     this.mintLedger = [];
-    this.statePath = process.env.NUMISTA_STATE_FILE || path.join(__dirname, 'gameState.json');
-    this.databasePath = process.env.NUMISTA_DATABASE_FILE || path.join(__dirname, 'gameState.sqlite');
+    this.statePath = process.env.NUMISTA_STATE_FILE || dataPath('gameState.json');
+    this.databasePath = process.env.NUMISTA_DATABASE_FILE || dataPath('gameState.sqlite');
     this.gameDb = null;
     if (DatabaseSync) {
       try {

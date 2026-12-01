@@ -424,9 +424,14 @@ async function boot() {
   setTimeout(reconcilePlayerNativeConversions, 5000);
   const nativeReconcileTimer = setInterval(reconcilePlayerNativeConversions, CONFIG.CHAIN.RECONCILE_MS);
   if (nativeReconcileTimer.unref) nativeReconcileTimer.unref();
-app.listen(CONFIG.PORT, () => {
+  const onListening = () => {
     console.log(`[Worldtycoon] Server active on http://localhost:${CONFIG.PORT}`);
-  });
+  };
+  if (process.env.WORLD_TYCOON_DESKTOP === '1') {
+    app.listen(CONFIG.PORT, '127.0.0.1', onListening);
+  } else {
+    app.listen(CONFIG.PORT, onListening);
+  }
 }
 
 boot().catch(err => {

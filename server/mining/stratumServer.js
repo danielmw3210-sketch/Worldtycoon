@@ -4,6 +4,7 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { numistaRpc } from '../numista/rpc.js';
 import { CONFIG } from '../config.js';
+import { dataPath } from '../data/dataPaths.js';
 import {
   applyNonce,
   difficultyToTarget,
@@ -13,7 +14,7 @@ import {
 } from './shareVerifier.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PPLNS_FILE = process.env.NUMISTA_PPLNS_FILE || path.join(__dirname, '..', 'data', 'pplnsStratum.json');
+const PPLNS_FILE = process.env.NUMISTA_PPLNS_FILE || dataPath('pplnsStratum.json');
 const ATOMIC_UNITS = 1e12;
 const TEMPLATE_REFRESH_MS = 10000;
 const MAX_INVALID_SHARES = 20;

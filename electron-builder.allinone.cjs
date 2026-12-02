@@ -17,6 +17,7 @@ module.exports = {
     'electron/**/*',
     '!electron/**/*.test.cjs',
     'server/**/*',
+    'src/components/sprites.js',
     '!server/data/**/*.json',
     '!server/data/**/*.sqlite*',
     '!server/data/nftMetadata/**',

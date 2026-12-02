@@ -210,16 +210,20 @@ class LocalNodeController {
   async waitUntilReady() {
     const deadline = Date.now() + this.startupTimeoutMs;
     let lastError;
+    const exitedBeforeReady = () => {
+      const code = this.nodeExit.code ?? 'unknown';
+      const output = this.logs.slice(-20).map(line => line.replace(/^\S+ \[[^\]]+\] /, '')).join('\n');
+      return new Error(
+        `Numista node exited before RPC became available (code ${code}).` +
+        (output ? `\n\nDaemon output:\n${output}` : '')
+      );
+    };
     while (Date.now() < deadline) {
       if (this.nodeError) throw new Error(`Could not start Numista node: ${this.nodeError.message}`);
-      if (this.nodeExit) {
-        throw new Error(`Numista node exited before RPC became available (code ${this.nodeExit.code ?? 'unknown'}).`);
-      }
+      if (this.nodeExit) throw exitedBeforeReady();
       try {
         const info = await this._rpc('get_info', {}, 1500);
-        if (this.nodeExit) {
-          throw new Error(`Numista node exited before RPC became available (code ${this.nodeExit.code ?? 'unknown'}).`);
-        }
+        if (this.nodeExit) throw exitedBeforeReady();
         return info;
       } catch (error) {
         lastError = error;

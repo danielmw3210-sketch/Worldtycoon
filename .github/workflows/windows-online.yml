@@ -59,6 +59,11 @@ jobs:
             throw 'Numista Windows archive must contain monerod.exe and monero-wallet-cli.exe.'
           }
 
+          $daemonHelp = (& $daemon.FullName --help 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $daemonHelp -notmatch '--numista-mainnet') {
+            throw "Numista release $($release.tag_name) contains a monerod.exe without --numista-mainnet support."
+          }
+
           $destination = Join-Path $env:GITHUB_WORKSPACE 'resources/bin/win'
           New-Item -ItemType Directory -Force -Path $destination | Out-Null
           Copy-Item -LiteralPath $daemon.FullName -Destination $destination -Force

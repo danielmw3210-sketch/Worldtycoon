@@ -95,6 +95,37 @@ test('node starts with persistent chain data and binds its RPC to loopback', asy
   }
 });
 
+test('startup failure includes the daemon diagnostic output', async () => {
+  const root = tempDirectory();
+  try {
+    createBinaries(root);
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    const node = new LocalNodeController({
+      userDataPath: path.join(root, 'user-data'),
+      projectRoot: root,
+      platform: 'win32',
+      spawnProcess: () => {
+        setTimeout(() => {
+          child.stderr.emit('data', Buffer.from("Failed to parse arguments: unrecognised option '--numista-mainnet'\n"));
+          child.emit('exit', 1, null);
+        }, 0);
+        return child;
+      },
+      fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
+      startupTimeoutMs: 1000
+    });
+
+    await assert.rejects(
+      node.start(),
+      /Numista node exited before RPC became available \(code 1\)\.[\s\S]*unrecognised option '--numista-mainnet'/
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('status reports node and REST mining state, and mining uses bounded REST parameters', async () => {
   const root = tempDirectory();
   const requests = [];

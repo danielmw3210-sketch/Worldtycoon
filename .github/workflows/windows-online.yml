@@ -12,7 +12,47 @@ permissions:
   contents: read
 
 jobs:
+  build-numista-binaries:
+    name: Build verified Numista Windows binaries
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: danielmw3210-sketch/numstacoin
+          # Pin to the source revision verified for Numista mainnet consensus.
+          ref: ab597ad72e9fb2b7d1d884efe2a484f6ba12028c
+          path: numistacoin
+          submodules: recursive
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ucrt64
+          update: true
+          cache: false
+          pacboy: toolchain:p cmake:p ccache:p boost:p openssl:p zeromq:p libsodium:p hidapi:p protobuf:p libusb:p unbound:p rust:p git:p
+      - name: Build Numista daemon and wallets
+        run: |
+          cmake -S numistacoin -B numistacoin/build -D ARCH="default" -D BUILD_TESTS=ON -D BUILD_GUI_DEPS=ON -D ENABLE_FUZZ_TEST=ON -D CMAKE_BUILD_TYPE=Release
+          cmake --build numistacoin/build --target all --parallel 2
+      - name: Verify Numista mainnet CLI support
+        run: |
+          help="$(numistacoin/build/bin/monerod.exe --help 2>&1)"
+          printf '%s\n' "$help" | grep -q -- '--numista-mainnet'
+          printf '%s\n' "$help" | grep -q -- '--add-priority-node'
+          numistacoin/build/bin/monerod.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: numista-windows-x64
+          path: |
+            numistacoin/build/bin/monerod.exe
+            numistacoin/build/bin/monero-wallet-cli.exe
+            numistacoin/build/bin/monero-wallet-rpc.exe
+          if-no-files-found: error
+
   build:
+    needs: build-numista-binaries
     runs-on: windows-latest
     permissions:
       contents: read
@@ -24,56 +64,30 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run test:desktop
-      - name: Download latest Numista Windows binaries
+      - name: Download verified Numista Windows binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: numista-windows-x64
+          path: resources/bin/win
+      - name: Verify downloaded Numista binaries
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $headers = @{
-            Accept = 'application/vnd.github+json'
-            'User-Agent' = 'Worldtycoon-All-in-One-build'
-          }
-          $downloadHeaders = @{ 'User-Agent' = 'Worldtycoon-All-in-One-build' }
-          $release = Invoke-RestMethod `
-            -Uri 'https://api.github.com/repos/danielmw3210-sketch/numstacoin/releases/latest' `
-            -Headers $headers
-          $asset = $release.assets | Where-Object { $_.name -eq 'numista-windows-x64.zip' } | Select-Object -First 1
-          if (-not $asset) {
-            throw "Latest Numista release $($release.tag_name) does not contain numista-windows-x64.zip."
-          }
-
-          $archive = Join-Path $env:RUNNER_TEMP $asset.name
-          $unpack = Join-Path $env:RUNNER_TEMP 'numista-windows'
-          Invoke-WebRequest -Uri $asset.browser_download_url -Headers $downloadHeaders -OutFile $archive
-          if ($asset.digest -and $asset.digest.StartsWith('sha256:')) {
-            $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            $expected = $asset.digest.Substring('sha256:'.Length)
-            if ($actual -ne $expected) {
-              throw 'Downloaded Numista release archive failed its SHA-256 digest check.'
-            }
-          }
-
-          Expand-Archive -LiteralPath $archive -DestinationPath $unpack -Force
-          $daemon = Get-ChildItem -LiteralPath $unpack -Filter 'monerod.exe' -File -Recurse | Select-Object -First 1
-          $wallet = Get-ChildItem -LiteralPath $unpack -Filter 'monero-wallet-cli.exe' -File -Recurse | Select-Object -First 1
+          $daemon = Get-Item 'resources/bin/win/monerod.exe' -ErrorAction SilentlyContinue
+          $wallet = Get-Item 'resources/bin/win/monero-wallet-cli.exe' -ErrorAction SilentlyContinue
           if (-not $daemon -or -not $wallet) {
-            throw 'Numista Windows archive must contain monerod.exe and monero-wallet-cli.exe.'
+            throw 'Numista source build artifact must contain monerod.exe and monero-wallet-cli.exe.'
           }
 
           $daemonHelp = (& $daemon.FullName --help 2>&1 | Out-String)
           if ($LASTEXITCODE -ne 0 -or $daemonHelp -notmatch '--numista-mainnet') {
-            throw "Numista release $($release.tag_name) contains a monerod.exe without --numista-mainnet support."
+            throw 'Numista source build daemon does not support --numista-mainnet.'
           }
-
-          $destination = Join-Path $env:GITHUB_WORKSPACE 'resources/bin/win'
-          New-Item -ItemType Directory -Force -Path $destination | Out-Null
-          Copy-Item -LiteralPath $daemon.FullName -Destination $destination -Force
-          Copy-Item -LiteralPath $wallet.FullName -Destination $destination -Force
-          $runtimeDirs = @($daemon.DirectoryName, $wallet.DirectoryName) | Sort-Object -Unique
-          foreach ($runtimeDir in $runtimeDirs) {
-            Get-ChildItem -LiteralPath $runtimeDir -Filter '*.dll' -File -ErrorAction SilentlyContinue |
-              Copy-Item -Destination $destination -Force
+          $walletHelp = (& $wallet.FullName --help 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $walletHelp -notmatch '--numista-mainnet') {
+            throw 'Numista source build wallet does not support --numista-mainnet.'
           }
-          Write-Host "Prepared Numista $($release.tag_name) binaries in resources/bin/win."
+          & $daemon.FullName --version
       - run: npm run desktop:build:allinone:win
         env:
           WORLD_TYCOON_SERVER_URL: ${{ inputs.server_url }}

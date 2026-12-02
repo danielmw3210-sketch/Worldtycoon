@@ -61,11 +61,19 @@ export const CURRENCY_ASSET_TYPE = 'fungible';
 /* ------------------------------------------------------------------ */
 
 export function toUnits(num) {
-  return Math.round(Number(num || 0) * CONFIG.CHAIN.UNITS_PER_NUM);
+  const value = Number(num ?? 0);
+  if (!Number.isFinite(value)) throw new Error('NUM amount must be a finite number');
+  const units = Math.round(value * CONFIG.CHAIN.UNITS_PER_NUM);
+  if (!Number.isSafeInteger(units)) throw new Error('NUM amount exceeds safe chain precision');
+  return units;
 }
 
 export function fromUnits(units) {
   return Number(units || 0) / CONFIG.CHAIN.UNITS_PER_NUM;
+}
+
+export function normalizeNum(num) {
+  return fromUnits(toUnits(num));
 }
 
 /* ------------------------------------------------------------------ */

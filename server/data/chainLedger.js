@@ -18,7 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import { CONFIG } from '../config.js';
 import { dataPath } from './dataPaths.js';
-import { NUM_ASSET_ID, fromUnits } from '../data/deedRegistry.js';
+import { NUM_ASSET_ID, fromUnits, normalizeNum } from '../data/deedRegistry.js';
 import { userManager } from '../data/users.js';
 
 function round(n, places = 6) {
@@ -50,8 +50,8 @@ class ChainLedger {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       const balances = raw.balances || {};
       Object.values(balances).forEach(balance => {
-        balance.chainSettled = Number(balance.chainSettled) || 0;
-        balance.pending = Number(balance.pending) || 0;
+        balance.chainSettled = normalizeNum(Number(balance.chainSettled) || 0);
+        balance.pending = normalizeNum(Number(balance.pending) || 0);
         balance.locked = 0; balance.pending = 0;
         delete balance.localDelta;
       });
@@ -111,7 +111,7 @@ class ChainLedger {
 
   lock(username, amount) {
     const rec = this.ensure(username);
-    const value = round(Math.min(Number(amount) || 0, Math.max(0, rec.chainSettled)));
+    const value = normalizeNum(Math.min(Number(amount) || 0, Math.max(0, rec.chainSettled)));
     if (value <= 0) throw new Error('Nothing available to lock');
     rec.chainSettled = round(rec.chainSettled - value);
     rec.locked = round(rec.locked + value);
@@ -133,7 +133,7 @@ class ChainLedger {
   /** A locked spend was confirmed on-chain: the funds are gone. */
   settleSpend(username, amount) {
     const rec = this.ensure(username);
-    const value = round(Math.min(Number(amount) || 0, rec.locked));
+    const value = normalizeNum(Math.min(Number(amount) || 0, rec.locked));
     rec.locked = round(rec.locked - value);
     this.syncWallet(username);
     this.save();
@@ -143,7 +143,7 @@ class ChainLedger {
   /** A locked spend failed: return the reservation to the spendable balance. */
   unlock(username, amount) {
     const rec = this.ensure(username);
-    const value = round(Math.min(Number(amount) || 0, rec.locked));
+    const value = normalizeNum(Math.min(Number(amount) || 0, rec.locked));
     rec.locked = round(rec.locked - value);
     rec.chainSettled = round(rec.chainSettled + value);
     this.syncWallet(username);
@@ -153,14 +153,14 @@ class ChainLedger {
 
   addPending(username, amount) {
     const rec = this.ensure(username);
-    rec.pending = round(rec.pending + (Number(amount) || 0));
+    rec.pending = round(rec.pending + normalizeNum(Number(amount) || 0));
     this.syncWallet(username);
     this.save();
   }
 
   settlePending(username, amount) {
     const rec = this.ensure(username);
-    const value = round(Math.min(Number(amount) || 0, rec.pending));
+    const value = normalizeNum(Math.min(Number(amount) || 0, rec.pending));
     rec.pending = round(rec.pending - value);
     rec.chainSettled = round(rec.chainSettled + value);
     this.syncWallet(username);
@@ -170,7 +170,7 @@ class ChainLedger {
 
   dropPending(username, amount) {
     const rec = this.ensure(username);
-    rec.pending = round(Math.max(0, rec.pending - (Number(amount) || 0)));
+    rec.pending = round(Math.max(0, rec.pending - normalizeNum(Number(amount) || 0)));
     this.syncWallet(username);
     this.save();
   }
@@ -178,7 +178,7 @@ class ChainLedger {
   /** Credit a confirmed on-chain balance (e.g. recipient of a transfer). */
   receiveChain(username, amount) {
     const rec = this.ensure(username);
-    rec.chainSettled = round(rec.chainSettled + (Number(amount) || 0));
+    rec.chainSettled = round(rec.chainSettled + normalizeNum(Number(amount) || 0));
     this.syncWallet(username);
     this.save();
   }

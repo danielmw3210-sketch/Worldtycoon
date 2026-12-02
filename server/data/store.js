@@ -1057,6 +1057,37 @@ class GameStore {
         return;
       }
 
+      if (job.type === 'treaty_funding') {
+        const snapshot = job.snapshot || {};
+        chainLedger.settleSpend(snapshot.from, Number(snapshot.amount) || 0);
+        for (const funding of snapshot.transfers || []) {
+          chainLedger.receiveChain(funding.to, funding.amount);
+          const transfer = job.steps.find(step => step.key === funding.key && !step.compensation);
+          chainLedger.recordChainMove({
+            username: snapshot.from,
+            amount: -Number(funding.amount || 0),
+            description: `Treaty funding: ${funding.key}`,
+            txHash: transfer?.txHash,
+            height: transfer?.confirmedHeight,
+            jobId: job.id
+          });
+          chainLedger.recordChainMove({
+            username: funding.to,
+            amount: Number(funding.amount || 0),
+            description: `Treaty funding: ${funding.key}`,
+            txHash: transfer?.txHash,
+            height: transfer?.confirmedHeight,
+            jobId: job.id
+          });
+        }
+        const treaty = this.treaties.find(item => item.id === snapshot.treatyId);
+        const deposit = treaty?.deposits?.[snapshot.partyKey];
+        if (deposit) deposit.state = 'escrowed';
+        if (treaty?.tributeState) treaty.tributeState.numState = 'escrowed';
+        this.scheduleSave();
+        return;
+      }
+
       if (['income', 'town_hall', 'bank_interest', 'mining'].includes(job.type)) {
         const amount = Number(job.snapshot?.amount) || 0;
         const from = job.snapshot?.from || TREASURY;
@@ -1455,6 +1486,31 @@ class GameStore {
         if (army) { army.pendingBattleId = null;         army.status = 'besieging'; army.arrivesAt = new Date(Date.now() + SIEGE_BATTLE_INTERVAL_MS).toISOString(); }
         const plot = this.getPlotById(job.snapshot?.report?.plotId);
         if (plot) plot.siege = army ? { attacker: username, armyId: army.id, nextBattleAt: army.arrivesAt } : null;
+        this.scheduleSave();
+        return;
+      }
+
+      if (job.type === 'treaty_funding') {
+        const snapshot = job.snapshot || {};
+        chainLedger.unlock(snapshot.from, Number(snapshot.amount) || 0);
+        const treaty = this.treaties.find(item => item.id === snapshot.treatyId);
+        const deposit = treaty?.deposits?.[snapshot.partyKey];
+        if (deposit) deposit.state = 'failed';
+        if (treaty) treaty.status = 'COLLATERAL_FAILED';
+        if (treaty?.tributeState) {
+          treaty.tributeState.numState = 'failed';
+          const terms = treaty.terms?.tribute;
+          if (terms && treaty.tributeState.resourceState === 'locked') {
+            const plot = this.getPlotById(terms.sourcePlotId);
+            if (plot) {
+              plot.stockpile ||= {};
+              plot.stockpile[terms.resource] = +(
+                Number(plot.stockpile[terms.resource] || 0) + Number(terms.resourceAmount || 0)
+              ).toFixed(6);
+              treaty.tributeState.resourceState = 'returned';
+            }
+          }
+        }
         this.scheduleSave();
         return;
       }

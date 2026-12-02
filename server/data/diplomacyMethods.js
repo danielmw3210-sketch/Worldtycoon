@@ -3,7 +3,7 @@ import { CONFIG } from '../config.js';
 import { chainAdapter } from '../numista/chainAdapter.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { chainLedger } from './chainLedger.js';
-import { sha256Hex, canonicalJson, DEED_ASSET_TYPE } from './deedRegistry.js';
+import { sha256Hex, canonicalJson, DEED_ASSET_TYPE, NUM_ASSET_ID, CURRENCY_ASSET_TYPE, normalizeNum, toUnits } from './deedRegistry.js';
 import { userManager } from './users.js';
 
 const cleanName = value => String(value || '').replace(/^@/, '').trim().toLowerCase();
@@ -194,7 +194,7 @@ export class DiplomacyMethods {
   }
 
   _lockCollateral(payer, amount, treaty) {
-    const value = Number(amount) || 0;
+    const value = normalizeNum(Number(amount) || 0);
     if (!validNum(value) || value > 1_000_000_000) throw new Error('Invalid collateral amount');
     if (!value) return { amount: 0, jobId: null };
     const job = this._enqueueNumTransfer({
@@ -203,6 +203,76 @@ export class DiplomacyMethods {
       snapshot: { treatyId: treaty.id, partyKey: treaty.partyKey }
     });
     return { amount: value, jobId: job.id };
+  }
+
+  _enqueueTreatyFunding(payer, treaty, collateralAmount, tributeAmount, partyKey) {
+    const collateral = Number(collateralAmount) || 0;
+    const tribute = Number(tributeAmount) || 0;
+    const total = collateral + tribute;
+    if (!(total > 0) || !Number.isFinite(total) || total > 1_000_000_000) {
+      throw new Error('Invalid treaty funding amount');
+    }
+    if (chainLedger.getBalance(payer).available < total) {
+      throw new Error('Insufficient NUM for collateral and the scheduled tribute');
+    }
+
+    const transfers = [
+      { key: 'collateral', to: treaty.escrowAccount, amount: collateral },
+      { key: 'tribute', to: treaty.tributeEscrowAccount, amount: tribute }
+    ];
+    const registrationSteps = this._registrationSteps([
+      payer,
+      treaty.escrowAccount,
+      treaty.tributeEscrowAccount
+    ]);
+    let locked = false;
+    try {
+      chainLedger.lock(payer, total);
+      locked = true;
+      const job = mintQueue.enqueue({
+        type: 'treaty_funding',
+        username: payer,
+        assetId: NUM_ASSET_ID,
+        snapshot: {
+          treatyId: treaty.id,
+          partyKey,
+          from: payer,
+          amount: total,
+          transfers
+        },
+        meta: { name: `Fund treaty ${treaty.id}` },
+        steps: [
+          ...registrationSteps,
+          ...transfers.map(transfer => ({
+            key: transfer.key,
+            label: `Lock ${transfer.amount} NUM for treaty ${treaty.id}`,
+            operation: {
+              accountIndex: 0,
+              kind: 'transfer',
+              assetId: NUM_ASSET_ID,
+              assetType: CURRENCY_ASSET_TYPE,
+              from: payer,
+              to: transfer.to,
+              amountUnits: toUnits(transfer.amount)
+            },
+            compensate: {
+              accountIndex: 0,
+              kind: 'transfer',
+              assetId: NUM_ASSET_ID,
+              assetType: CURRENCY_ASSET_TYPE,
+              from: transfer.to,
+              to: payer,
+              amountUnits: toUnits(transfer.amount)
+            }
+          }))
+        ]
+      });
+      return { amount: collateral, jobId: job.id };
+    } catch (err) {
+      if (locked) chainLedger.unlock(payer, total);
+      registrationSteps.forEach(step => this.pendingUsernameRegistrations.delete(step.operation.username));
+      throw err;
+    }
   }
 
   async proposeTreaty(username, input = {}) {
@@ -226,14 +296,14 @@ export class DiplomacyMethods {
       }
     }
     const actor = cleanName(username);
-    const firstDeposit = Number(input.proposerDeposit ?? input.collateralNum ?? 0);
+    const firstDeposit = normalizeNum(Number(input.proposerDeposit ?? input.collateralNum ?? 0));
     if (!validNum(firstDeposit)) throw new Error('Invalid collateral amount');
     if (['peace', 'joint_attack', 'trade_tribute'].includes(input.type) && firstDeposit <= 0) {
       throw new Error('The proposing or obligated party must deposit positive NUM collateral');
     }
     let tributeTerms = null;
     if (input.type === 'trade_tribute') {
-      const numAmount = Number(input.tribute?.numAmount) || 0;
+      const numAmount = normalizeNum(Number(input.tribute?.numAmount) || 0);
       const resource = String(input.tribute?.resource || '').toLowerCase();
       const resourceAmount = Number(input.tribute?.resourceAmount) || 0;
       if (!Number.isFinite(numAmount) || numAmount < 0 ||
@@ -296,22 +366,17 @@ export class DiplomacyMethods {
       fulfilledBy: [],
       anchor: null
     };
-    const proposerDeposit = this._lockCollateral(actor, firstDeposit, {
-      id: treaty.id, escrowAccount: treaty.escrowAccount, partyKey: proposer.key
-    });
+    const numTribute = Number(tributeTerms?.numAmount) || 0;
+    const proposerDeposit = numTribute > 0
+      ? this._enqueueTreatyFunding(actor, treaty, firstDeposit, numTribute, proposer.key)
+      : this._lockCollateral(actor, firstDeposit, {
+        id: treaty.id, escrowAccount: treaty.escrowAccount, partyKey: proposer.key
+      });
     treaty.deposits[proposer.key] = {
       payer: actor, amount: proposerDeposit.amount,
       jobId: proposerDeposit.jobId, state: proposerDeposit.amount ? 'pending' : 'locked'
     };
-    if (tributeTerms?.numAmount > 0) {
-      const job = this._enqueueNumTransfer({
-        type: 'treaty_tribute', from: actor, to: treaty.tributeEscrowAccount,
-        amount: tributeTerms.numAmount,
-        description: `Lock ${tributeTerms.numAmount} NUM treaty tribute`,
-        snapshot: { treatyId: treaty.id, from: actor, to: treaty.tributeEscrowAccount, amount: tributeTerms.numAmount }
-      });
-      treaty.tributeState.numJobId = job.id;
-    }
+    if (numTribute > 0) treaty.tributeState.numJobId = proposerDeposit.jobId;
     if (tributeTerms?.resourceAmount > 0) {
       const sourcePlot = this.getPlotById(tributeTerms.sourcePlotId);
       sourcePlot.stockpile[tributeTerms.resource] = +(

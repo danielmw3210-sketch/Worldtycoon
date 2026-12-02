@@ -2,7 +2,7 @@ import { CONFIG } from '../config.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { chainLedger } from './chainLedger.js';
 import { TREASURY, REQUIRED_CONFIRMATIONS } from './gameRules.js';
-import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE, DEED_ASSET_TYPE, deedAssetId, toUnits } from './deedRegistry.js';
+import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE, DEED_ASSET_TYPE, deedAssetId, fromUnits, normalizeNum, toUnits } from './deedRegistry.js';
 
 export class EconomyMethods {
   _userBank(username) {
@@ -38,7 +38,7 @@ export class EconomyMethods {
       const existing = [...mintQueue.jobs, ...mintQueue.history].find(job => job.idempotencyKey === idempotencyKey);
       if (existing) return existing;
     }
-    const value = +Number(amount || 0).toFixed(4);
+    const value = normalizeNum(Number(amount || 0));
     if (!from || !to || from === to) throw new Error('Invalid on-chain transfer parties');
     if (!(value > 0)) throw new Error('Invalid transfer amount');
     if (chainLedger.getBalance(from).available < value) throw new Error('Insufficient blockchain balance');
@@ -96,13 +96,21 @@ export class EconomyMethods {
     plotId = null,
     auctionId = null
   }) {
-    const gross = +Number(grossAmount).toFixed(4);
-    const sellerNet = +Number(sellerAmount).toFixed(4);
-    const tax = +Number(taxAmount).toFixed(4);
-    if (!from || !to || from === to || !(gross > 0) || sellerNet < 0 || tax < 0 ||
-        Math.abs(gross - sellerNet - tax) > 0.0001) {
+    const rawGross = Number(grossAmount);
+    const rawSellerNet = Number(sellerAmount);
+    const rawTax = Number(taxAmount);
+    if (!from || !to || from === to || !Number.isFinite(rawGross) || !(rawGross > 0) ||
+        !Number.isFinite(rawSellerNet) || rawSellerNet < 0 ||
+        !Number.isFinite(rawTax) || rawTax < 0 ||
+        Math.abs(rawGross - rawSellerNet - rawTax) > 0.0001) {
       throw new Error('Invalid marketplace transaction amounts');
     }
+    const grossUnits = toUnits(rawGross);
+    const taxUnits = toUnits(rawTax);
+    if (grossUnits <= 0 || taxUnits > grossUnits) throw new Error('Invalid marketplace transaction amounts');
+    const gross = fromUnits(grossUnits);
+    const tax = fromUnits(taxUnits);
+    const sellerNet = fromUnits(grossUnits - taxUnits);
     if (chainLedger.getBalance(from).available < gross) {
       throw new Error('Insufficient blockchain balance');
     }
@@ -202,7 +210,7 @@ export class EconomyMethods {
   }
 
   bankDeposit(amount, username) {
-    const value = Number(amount);
+    const value = normalizeNum(Number(amount));
     if (value <= 0) throw new Error("Invalid deposit amount");
     const clean = String(username || '').toLowerCase();
     const bank = this._userBank(clean);
@@ -217,7 +225,7 @@ export class EconomyMethods {
   }
 
   bankWithdraw(amount, username) {
-    const value = Number(amount);
+    const value = normalizeNum(Number(amount));
     if (value <= 0) throw new Error("Invalid withdraw amount");
     const clean = String(username || '').toLowerCase();
     const bank = this._userBank(clean);
@@ -245,8 +253,8 @@ export class EconomyMethods {
     const accrued = bank.accruedInterest;
     if (accrued <= 0.0001) throw new Error("No interest to claim yet");
 
-    const amount = +accrued.toFixed(4);
-    bank.accruedInterest = +(accrued - amount).toFixed(6);
+    const amount = normalizeNum(accrued);
+    bank.accruedInterest = +Math.max(0, accrued - amount).toFixed(6);
     let job;
     try {
       job = this._enqueueNumTransfer({
@@ -278,7 +286,8 @@ export class EconomyMethods {
     if (String(auc.seller || '').replace(/^@/, '').toLowerCase() === String(username || '').replace(/^@/, '').toLowerCase()) {
       throw new Error('You cannot bid on your own listing');
     }
-    if (bidAmount <= auc.currentBid) {
+    bidAmount = normalizeNum(Number(bidAmount));
+    if (!(bidAmount > auc.currentBid)) {
       throw new Error(`Bid must exceed current highest bid (${auc.currentBid} NUM)`);
     }
 
@@ -340,7 +349,7 @@ export class EconomyMethods {
   tradeStock(ticker, action, shares, username) {
     const stock = this.stocks.find(s => s.ticker === ticker);
     if (!stock) throw new Error("Stock ticker not found");
-    if (shares <= 0) throw new Error("Invalid shares count");
+    if (!Number.isSafeInteger(shares) || shares <= 0) throw new Error("Shares count must be a positive whole number");
 
     const totalCost = +(stock.price * shares).toFixed(2);
     const brokerFee = +(totalCost * 0.015).toFixed(2);

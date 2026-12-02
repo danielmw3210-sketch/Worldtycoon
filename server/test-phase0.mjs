@@ -662,6 +662,57 @@ async function main() {
         body: { amount: 10, destination: 'native_wallet', walletAddress: 'not-a-live-wallet' }
       })).status === 503);
 
+    const bankDeposit = await api('/api/bank/deposit', {
+      method: 'POST', user: 'danie', body: { amount: 10 }
+    });
+    const bankDepositJob = await waitForJob(bankDeposit.json?.bank?.job?.id, j =>
+      ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const bankAfterDeposit = await api('/api/bank', { user: 'danie' });
+    check('bank deposit settles NUM into the bank balance',
+      bankDeposit.status === 200 && bankDepositJob.status === 'confirmed' &&
+      Number(bankAfterDeposit.json?.userBank?.depositedNum) === 10);
+    const bankWithdraw = await api('/api/bank/withdraw', {
+      method: 'POST', user: 'danie', body: { amount: 4 }
+    });
+    const bankWithdrawJob = await waitForJob(bankWithdraw.json?.bank?.job?.id, j =>
+      ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const bankAfterWithdraw = await api('/api/bank', { user: 'danie' });
+    check('bank withdrawal settles and preserves the remaining deposit',
+      bankWithdraw.status === 200 && bankWithdrawJob.status === 'confirmed' &&
+      Number(bankAfterWithdraw.json?.userBank?.depositedNum) === 6);
+    check('bank withdrawal cannot exceed the deposited balance',
+      (await api('/api/bank/withdraw', {
+        method: 'POST', user: 'danie', body: { amount: 7 }
+      })).status === 400);
+
+    const stocksBefore = await api('/api/stocks', { user: 'danie' });
+    const firstStock = stocksBefore.json?.stocks?.[0];
+    check('fractional stock share orders are rejected',
+      (await api('/api/stocks/trade', {
+        method: 'POST', user: 'danie',
+        body: { ticker: firstStock?.ticker, action: 'buy', shares: 1.5 }
+      })).status === 400);
+    const stockBuy = await api('/api/stocks/trade', {
+      method: 'POST', user: 'danie',
+      body: { ticker: firstStock?.ticker, action: 'buy', shares: 1 }
+    });
+    const stockBuyJob = await waitForJob(stockBuy.json?.job?.id, j =>
+      ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const portfolioAfterBuy = await api('/api/stocks', { user: 'danie' });
+    check('stock purchase escrows NUM and adds one share exactly once',
+      stockBuy.status === 200 && stockBuyJob.status === 'confirmed' &&
+      portfolioAfterBuy.json?.portfolio?.[firstStock?.ticker] === 1);
+    const stockSell = await api('/api/stocks/trade', {
+      method: 'POST', user: 'danie',
+      body: { ticker: firstStock?.ticker, action: 'sell', shares: 1 }
+    });
+    const stockSellJob = await waitForJob(stockSell.json?.job?.id, j =>
+      ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const portfolioAfterSell = await api('/api/stocks', { user: 'danie' });
+    check('stock sale settles proceeds and removes the sold share',
+      stockSell.status === 200 && stockSellJob.status === 'confirmed' &&
+      portfolioAfterSell.json?.portfolio?.[firstStock?.ticker] === 0);
+
     const startBalance = (await api('/api/auth/me', { user: 'danie' })).json.wallet.balance;
     check('admin has simulated genesis balance', startBalance > 50, String(startBalance));
 
@@ -728,6 +779,15 @@ async function main() {
     check('guild treasury accepts NUM and power includes aggregate plots/troops',
       treasuryContribution.status === 200 && guildTreasuryAfterDeposit.json?.guild?.power?.treasuryNum === 1 &&
       Number.isFinite(guildTreasuryAfterDeposit.json.guild.power.plots));
+    const guildWithdrawal = await api(`/api/guilds/${guildId}/treasury/withdraw`, {
+      method: 'POST', user: 'danie', body: { amount: 0.25 }
+    });
+    const guildWithdrawalJob = await waitForJob(guildWithdrawal.json?.job?.id, j =>
+      ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const guildAfterWithdrawal = await api(`/api/guilds/${guildId}`);
+    check('guild leader withdrawal settles against shared treasury funds',
+      guildWithdrawal.status === 200 && guildWithdrawalJob.status === 'confirmed' &&
+      guildAfterWithdrawal.json?.guild?.power?.treasuryNum === 0.75);
 
     const jointTargetSignup = await api('/api/auth/wallet-register', { method: 'POST', body: {} });
     const jointTreaty = await api('/api/treaties', {
@@ -758,6 +818,26 @@ async function main() {
       body: { attacker: { type: 'guild', id: guildId }, defender: { type: 'player', id: 'mercantile' } }
     });
     check('guild Leader declares war on a solo player', guildWar.status === 200 && guildWar.json?.war?.status === 'ACTIVE');
+    const rivalGuild = await api('/api/guilds', {
+      method: 'POST', user: 'mercantile',
+      body: { name: 'Moon Company', tag: 'MNC' }
+    });
+    await waitForJob(rivalGuild.json?.foundingJob?.id, j =>
+      ['confirmed', 'failed', 'reverted'].includes(j.status), 30000, 'mercantile');
+    const guildWarAgainstGuild = await api('/api/wars', {
+      method: 'POST', user: 'mercantile',
+      body: {
+        attacker: { type: 'guild', id: rivalGuild.json?.guild?.id },
+        defender: { type: 'guild', id: guildId }
+      }
+    });
+    check('guild Leader declares war against another guild',
+      rivalGuild.status === 200 && guildWarAgainstGuild.status === 200 &&
+      guildWarAgainstGuild.json?.war?.attacker?.type === 'guild' &&
+      guildWarAgainstGuild.json?.war?.defender?.type === 'guild');
+    await api(`/api/guilds/${rivalGuild.json?.guild?.id}/leave`, {
+      method: 'POST', user: 'mercantile'
+    });
 
     const tradeTreaty = await api('/api/treaties', {
       method: 'POST', user: 'danie',
@@ -801,6 +881,15 @@ async function main() {
     });
     check('new simulation account can sign in with its saved secret',
       signedIn.status === 200 && signedIn.json?.username === journeyUser);
+    const linkedMiningAddress = `S${'1'.repeat(94)}`;
+    const linkedAddressResponse = await api('/api/account/mining-address', {
+      method: 'POST', user: journeyUser, body: { address: linkedMiningAddress }
+    });
+    const savedMiningAddress = await api('/api/account/mining-address', { user: journeyUser });
+    check('new player links and retrieves an S primary mining wallet address',
+      linkedAddressResponse.status === 200 &&
+      linkedAddressResponse.json?.miningAddress === linkedMiningAddress &&
+      savedMiningAddress.json?.miningAddress === linkedMiningAddress);
 
     const portfolio = await api('/api/wallet/portfolio', { user: journeyUser });
     check('wallet portfolio separates game NUM and native NUM with launch reference',
@@ -1609,6 +1698,26 @@ async function main() {
     check('early recall refunds unused march time into the player credit',
       recalled.status === 200 && recalled.json?.army?.lastRecall?.refundedMarchMs > 0 &&
       recalled.json?.army?.lastRecall?.totalCreditMs > 0);
+
+    await sleep(600);
+    const backupPath = path.join(TEMP, 'gameState.json');
+    const databasePath = path.join(TEMP, 'gameState.sqlite');
+    const backup = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+    const backupPlot = backup.plots.find(plot => plot.id === journeyHome.id);
+    const sqliteHeader = fs.readFileSync(databasePath).subarray(0, 16).toString('utf8');
+    const { DatabaseSync } = await import('node:sqlite');
+    const gameDb = new DatabaseSync(databasePath);
+    let databasePayload;
+    try {
+      databasePayload = JSON.parse(gameDb.prepare('SELECT payload FROM game_state WHERE id = 1').get().payload);
+    } finally {
+      gameDb.close();
+    }
+    check('SQLite and JSON backup both persist level-10 gameplay state',
+      sqliteHeader === 'SQLite format 3\u0000' &&
+      backupPlot?.building?.level === 10 &&
+      databasePayload.plots.find(plot => plot.id === journeyHome.id)?.building?.level === 10 &&
+      Boolean(backup.guilds?.[guildId]) && Boolean(databasePayload.guilds?.[guildId]));
 
     console.log(`\nAll ${results.length} checks passed.`);
   } finally {

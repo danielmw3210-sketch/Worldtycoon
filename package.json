@@ -14,7 +14,7 @@
     "desktop:build:online:win": "electron-builder --config electron-builder.online.cjs --win nsis --publish never",
     "desktop:build:allinone:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stage-numista-windows.ps1 && npm run build && electron-builder --config electron-builder.allinone.cjs --win nsis --publish never",
     "test:desktop": "node --test electron/online.test.cjs electron/allinone-node.test.cjs",
-    "test:simulated-e2e": "node server/test-phase0.mjs",
+    "test:simulated-e2e": "node --test server/data/gameplayTransactions.test.js && node server/test-phase0.mjs",
     "server": "node server/index.js",
     "start": "node server/index.js"
   },

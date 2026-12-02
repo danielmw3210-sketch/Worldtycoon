@@ -2,13 +2,13 @@ import { CONFIG } from '../config.js';
 import { chainAdapter } from '../numista/chainAdapter.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { TREASURY } from './gameRules.js';
-import { DEED_ASSET_TYPE, deedAssetId } from './deedRegistry.js';
+import { DEED_ASSET_TYPE, deedAssetId, normalizeNum } from './deedRegistry.js';
 
 export class MarketplaceMethods {
     async listPlotForSale(plotId, username, priceNum) {
       const plot = this.getPlotById(plotId);
       const seller = String(username || '').replace(/^@/, '').toLowerCase();
-      const price = Number(priceNum);
+      const price = normalizeNum(Number(priceNum));
       if (!plot?.isClaimed || plot.nftState?.stage !== 'onchain') throw new Error('Only a confirmed deed can be listed');
       if (String(plot.owner || '').replace(/^@/, '').toLowerCase() !== seller) throw new Error('Only the plot owner can list this plot');
       if (plot.marketSaleJobId) throw new Error('A plot sale is already confirming');
@@ -60,8 +60,8 @@ export class MarketplaceMethods {
         throw new Error('This asset already has an active auction');
       }
       if (cat === 'Land Plot' && this.getPlotById(ref)?.marketListing) throw new Error('This plot already has a direct sale listing');
-      const start = Number(startingBid);
-      const buyout = Number(buyoutPrice) > 0 ? Number(buyoutPrice) : null;
+      const start = normalizeNum(Number(startingBid));
+      const buyout = Number(buyoutPrice) > 0 ? normalizeNum(Number(buyoutPrice)) : null;
       const hrs = Number(durationHours);
       if (!Number.isFinite(start) || start < 0.05 || (buyout !== null && buyout < start) || !Number.isFinite(hrs) || hrs < 1 || hrs > 168) {
         throw new Error('Enter a valid starting bid, buyout, and duration (1–168 hours)');

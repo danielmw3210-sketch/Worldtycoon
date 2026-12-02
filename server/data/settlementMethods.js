@@ -4,7 +4,7 @@ import { chainLedger } from './chainLedger.js';
 import { userManager } from './users.js';
 import { generateResourceDeposits, incomePerHourFor, upgradeCostFor } from './plotGrid.js';
 import { TREASURY, REQUIRED_CONFIRMATIONS } from './gameRules.js';
-import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE, DEED_ASSET_TYPE, deedAssetId, deedMetadata, metadataHash, saveDeedMetadata, readDeedMetadata, toUnits } from './deedRegistry.js';
+import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE, DEED_ASSET_TYPE, deedAssetId, deedMetadata, metadataHash, normalizeNum, saveDeedMetadata, readDeedMetadata, toUnits } from './deedRegistry.js';
 
 export class SettlementMethods {
   claimPlot(plotId, username = "danie") {
@@ -189,12 +189,13 @@ export class SettlementMethods {
       multiplier = (this.rollD6() + this.rollD6()) / 7;
     }
 
-    const amount = +Math.max(0, accrued * multiplier).toFixed(4);
+    const amount = normalizeNum(Math.max(0, accrued * multiplier));
+    const consumed = multiplier > 0 ? Math.min(accrued, amount / multiplier) : accrued;
     const clean = String(username || '').toLowerCase();
 
     const snapshot = {
       plotId: plot.id,
-      accrued,
+      accrued: consumed,
       amount,
       multiplier: +multiplier.toFixed(3),
       totalBefore: Number(stats.totalIncomeCollected) || 0
@@ -210,7 +211,7 @@ export class SettlementMethods {
       meta: { plotId: plot.id, name: plot.name, building: building.name }
     });
 
-    stats.accruedIncome = 0;
+    stats.accruedIncome = +Math.max(0, accrued - consumed).toFixed(6);
     chainLedger.addPending(clean, amount);
     this.scheduleSave();
 
@@ -236,12 +237,19 @@ export class SettlementMethods {
       const acc = Number(st?.accruedIncome) || 0;
       if (acc > 0.0001) {
         const mult = p.building?.variableYield ? (this.rollD6() + this.rollD6()) / 7 : 1;
-        const payout = +(acc * mult).toFixed(4);
+        const payout = normalizeNum(acc * mult);
+        const consumed = mult > 0 ? Math.min(acc, payout / mult) : acc;
         total += payout;
-        plotAccruals.push({ plotId: p.id, accrued: acc, payout, totalBefore: Number(st.totalIncomeCollected) || 0 });
+        plotAccruals.push({
+          plotId: p.id,
+          accrued: consumed,
+          remainingAccrual: +Math.max(0, acc - consumed).toFixed(6),
+          payout,
+          totalBefore: Number(st.totalIncomeCollected) || 0
+        });
       }
     });
-    const amount = +total.toFixed(4);
+    const amount = normalizeNum(total);
     if (!(amount > 0.0001)) throw new Error('No income accrued yet across your deeds');
     const collectedIds = plotAccruals.map(item => item.plotId);
     const job = this._enqueueNumTransfer({
@@ -255,7 +263,7 @@ export class SettlementMethods {
     });
     for (const saved of plotAccruals) {
       const plot = this.getPlotById(saved.plotId);
-      if (plot?.building?.stats) plot.building.stats.accruedIncome = 0;
+      if (plot?.building?.stats) plot.building.stats.accruedIncome = saved.remainingAccrual;
     }
     chainLedger.addPending(clean, amount);
     this.scheduleSave();
@@ -290,45 +298,57 @@ export class SettlementMethods {
     }
 
     const snapshot = { plotId: plot.id, levelBefore: building.level, incomeBefore: building.incomePerHour, cost };
+    const registrationSteps = this._registrationSteps([clean]);
+    let locked = false;
+    let job;
+    try {
+      chainLedger.lock(clean, cost);
+      locked = true;
+      building.level += 1;
+      building.incomePerHour = incomePerHourFor(building.baseIncomePerHour, building.level);
+      if (plot.structures?.[0]?.type === 'peasant_lodge') plot.structures[0].level = building.level;
 
-    chainLedger.lock(clean, cost);
-    building.level += 1;
-    building.incomePerHour = incomePerHourFor(building.baseIncomePerHour, building.level);
-    if (plot.structures?.[0]?.type === 'peasant_lodge') plot.structures[0].level = building.level;
-
-    const job = mintQueue.enqueue({
-      type: 'upgrade',
-      username: clean,
-      plotId: plot.id,
-      assetId: NUM_ASSET_ID,
-      requiredConfirmations: REQUIRED_CONFIRMATIONS,
-      snapshot,
-      meta: { name: plot.name, level: building.level },
-      steps: [
-        ...this._registrationSteps([clean]),
-        {
-          key: 'payment',
-          label: `Pay ${cost.toLocaleString()} NUM upgrade`,
-          operation: {
-          accountIndex: 0,
-          kind: 'transfer',
-            assetId: NUM_ASSET_ID,
-            assetType: CURRENCY_ASSET_TYPE,
-            from: clean,
-            to: TREASURY,
-            amountUnits: toUnits(cost)
-          },
-          compensate: {
-            kind: 'transfer',
-            assetId: NUM_ASSET_ID,
-            assetType: CURRENCY_ASSET_TYPE,
-            from: TREASURY,
-            to: clean,
-            amountUnits: toUnits(cost)
+      job = mintQueue.enqueue({
+        type: 'upgrade',
+        username: clean,
+        plotId: plot.id,
+        assetId: NUM_ASSET_ID,
+        requiredConfirmations: REQUIRED_CONFIRMATIONS,
+        snapshot,
+        meta: { name: plot.name, level: building.level },
+        steps: [
+          ...registrationSteps,
+          {
+            key: 'payment',
+            label: `Pay ${cost.toLocaleString()} NUM upgrade`,
+            operation: {
+              accountIndex: 0,
+              kind: 'transfer',
+              assetId: NUM_ASSET_ID,
+              assetType: CURRENCY_ASSET_TYPE,
+              from: clean,
+              to: TREASURY,
+              amountUnits: toUnits(cost)
+            },
+            compensate: {
+              kind: 'transfer',
+              assetId: NUM_ASSET_ID,
+              assetType: CURRENCY_ASSET_TYPE,
+              from: TREASURY,
+              to: clean,
+              amountUnits: toUnits(cost)
+            }
           }
-        }
-      ]
-    });
+        ]
+      });
+    } catch (err) {
+      building.level = snapshot.levelBefore;
+      building.incomePerHour = snapshot.incomeBefore;
+      if (plot.structures?.[0]?.type === 'peasant_lodge') plot.structures[0].level = snapshot.levelBefore;
+      if (locked) chainLedger.unlock(clean, cost);
+      registrationSteps.forEach(step => this.pendingUsernameRegistrations.delete(step.operation.username));
+      throw err;
+    }
 
     this.scheduleSave();
 

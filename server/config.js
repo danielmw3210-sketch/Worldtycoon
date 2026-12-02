@@ -115,7 +115,7 @@ export const CONFIG = {
     PLOT_CLAIM_PRICE_NUM: 50, // Base price = rarity tier 1 (Common)
     TAX_RATE_TOWN_HALL: 0.035,
     SECONDARY_MARKET_TAX_RATE: 0.05,
-    TRANSFER_NETWORK_FEE_NUM: 0.05, // 3.5%
+    TRANSFER_NETWORK_FEE_NUM: 0.05, // Flat 0.05 NUM fee
     BANK_BASE_APY: 0.092, // 9.2%
     TREASURY_BLOCK_REWARD_NUM: Number(process.env.NUMISTA_TREASURY_BLOCK_REWARD || 0.25),
     MINING_SCHEME: process.env.NUMISTA_MINING_SCHEME || 'PPLNS', // 'PPLNS' or 'PPS'
@@ -123,14 +123,14 @@ export const CONFIG = {
     MINING_ROUND_REWARD: Number(process.env.NUMISTA_MINING_ROUND_REWARD || 50),
     MINING_POOL_FEE_RATE: Number(process.env.NUMISTA_MINING_POOL_FEE || 0.02),
     MINING_SHARE_REWARD: 0.05, // NUM rewarded per accepted share (fallback under PPS)
-    MINING_PAYOUT_THRESHOLD: 0.25, // mining rewards settle on-chain once they reach 1 NUM
+    MINING_PAYOUT_THRESHOLD: 0.25, // Mining rewards settle on-chain once they reach 0.25 NUM
     MINING_DIFFICULTY: 16017, // Matches user's live daemon difficulty
     EXCHANGE_RATE_GBP: 0.025,
     EXCHANGE_RATE_XMR: 0.0035,
     EXCHANGE_RATE_USDT: 0.58,
 
     // Property economy
-    INCOME_PAYBACK_HOURS: 1440, // price / 240 = base income per hour
+    INCOME_PAYBACK_HOURS: 1440, // Base income uses plot price / 1,440 hours.
     INCOME_ACCRUAL_CAP_HOURS: 24, // uncollected income caps at 24h
     UPGRADE_MAX_LEVEL: 10,
     UPGRADE_COST_RATE: 0.4, // cost per level = 40% of plot price * current level

@@ -4,6 +4,7 @@ import { CONFIG } from '../config.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { userManager } from './users.js';
 import { TREASURY } from './gameRules.js';
+import { normalizeNum } from './deedRegistry.js';
 
 export class CoinMethods {
   mintCoin({ metal, weightGrams, purity, mintPlotId, username }) {
@@ -20,7 +21,7 @@ export class CoinMethods {
 
     const purityValue = Math.min(0.9999, Math.max(0.5, Number(purity) || 0.999));
     const feeRate = CONFIG.ECONOMY.MINT_FEE_PER_GRAM?.[metal] ?? 0.1;
-    const fee = +(weight * feeRate).toFixed(4);
+    const fee = normalizeNum(weight * feeRate);
 
     const admin = userManager.getUser(username);
     if (!admin) throw new Error('Admin account required');

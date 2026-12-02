@@ -112,6 +112,43 @@ test('node starts with persistent chain data and binds its RPC to loopback', asy
   }
 });
 
+test('an existing loopback daemon is adopted without spawning or stopping it', async () => {
+  const root = tempDirectory();
+  let spawnCalls = 0;
+  try {
+    const node = new LocalNodeController({
+      userDataPath: path.join(root, 'user-data'),
+      platform: 'win32',
+      spawnProcess: () => { spawnCalls += 1; throw new Error('Should not spawn'); },
+      fetchImpl: async (url, options) => {
+        if (url.endsWith('/get_info') && !options?.method) {
+          return restResponse({ status: 'OK' });
+        }
+        if (url.endsWith('/json_rpc')) {
+          return response({
+            status: 'OK',
+            height: 12,
+            target_height: 12,
+            difficulty: 1200,
+            target: 120,
+            incoming_connections_count: 0,
+            outgoing_connections_count: 0
+          });
+        }
+        if (url.endsWith('/mining_status')) return restResponse({ active: false });
+        throw new Error(`Unexpected daemon request: ${url}`);
+      }
+    });
+
+    assert.deepEqual(await node.start(), { started: true, external: true });
+    assert.equal((await node.getStatus()).online, true);
+    assert.deepEqual(await node.stop(), { stopped: true, external: true });
+    assert.equal(spawnCalls, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('startup failure includes the daemon diagnostic output', async () => {
   const root = tempDirectory();
   try {
@@ -130,7 +167,11 @@ test('startup failure includes the daemon diagnostic output', async () => {
         }, 0);
         return child;
       },
-      fetchImpl: async () => { throw new Error('ECONNREFUSED'); },
+      fetchImpl: async () => {
+        const error = new Error('ECONNREFUSED');
+        error.code = 'ECONNREFUSED';
+        throw error;
+      },
       startupTimeoutMs: 1000
     });
 
@@ -169,16 +210,19 @@ test('a starting node can be stopped through the REST endpoint and becomes stopp
           child.emit('exit', 0, null);
           return restResponse({ status: 'OK' });
         }
-        throw new Error('ECONNREFUSED');
+        const error = new Error('ECONNREFUSED');
+        error.code = 'ECONNREFUSED';
+        throw error;
       }
     });
 
     await node.start();
     assert.equal((await node.getStatus()).state, 'starting');
     assert.deepEqual(await node.stop(), { stopped: true });
-    assert.equal(requests[1].url, 'http://127.0.0.1:48081/stop_daemon');
-    assert.equal(requests[1].options.method, 'POST');
-    assert.equal(requests[1].options.body, '{}');
+    assert.equal(requests[0].url, 'http://127.0.0.1:48081/get_info');
+    assert.equal(requests[2].url, 'http://127.0.0.1:48081/stop_daemon');
+    assert.equal(requests[2].options.method, 'POST');
+    assert.equal(requests[2].options.body, '{}');
     assert.equal((await node.getStatus()).state, 'stopped');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -461,7 +505,7 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
     ['numista:create-wallet', 'wallet', 'password'],
     ['numista:get-wallet-status', 'wallet', 'password'],
     ['numista:get-wallet-seed', 'wallet', 'password'],
-    ['numista:send-coins', 'wallet', 'password', rewardAddress, 1]
+    ['numista:send-num', 'wallet', 'password', rewardAddress, 1]
   ]);
 });
 
@@ -479,6 +523,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
       getPath: () => '/tmp/worldtycoon-user-data',
       isPackaged: false,
       whenReady: () => Promise.resolve(),
+      requestSingleInstanceLock: () => true,
       on: () => {},
       quit: () => {}
     },
@@ -488,12 +533,20 @@ test('All-in-One app opens the hosted game without starting the local node', asy
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'allinone.cjs'), 'utf8'), {
     require: name => {
       if (name === 'electron') return electron;
-      if (name === './allinone-node.cjs') return { LocalNodeController: StubNodeController };
+      if (name === 'node:child_process') return { spawn: () => assert.fail('Unexpected process spawn') };
+      if (name === 'node:fs') return fs;
+      if (name === 'node:path') return path;
+      if (name === './allinone-node.cjs') return {
+        LocalNodeController: StubNodeController,
+        assertAddress,
+        assertWalletInput: () => {}
+      };
       if (name === '../package.json') return { worldtycoonServerUrl: 'https://me.tail6f9a35.ts.net:10000' };
       if (name === './main.cjs') { mainLoaded = true; return {}; }
       throw new Error(`Unexpected require: ${name}`);
     },
     process: { env: {}, resourcesPath: '/tmp/resources' },
+    __dirname,
     URL,
     console
   });

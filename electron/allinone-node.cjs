@@ -93,6 +93,7 @@ class LocalNodeController {
     this.nodeProcess = null;
     this.nodeError = null;
     this.nodeExit = null;
+    this.externalDaemon = false;
     this.nodeStartedAt = null;
     this.nodeStopping = false;
     this.logs = [];
@@ -146,15 +147,21 @@ class LocalNodeController {
     }
     if (this.nodeProcess && !this.nodeExit) return { started: true };
 
+    if (await this._hasExistingDaemon()) {
+      this.externalDaemon = true;
+      this.nodeStartedAt = Date.now();
+      this.nodeStopping = false;
+      return { started: true, external: true };
+    }
+
     const daemonPath = this._binary('monerod.exe');
-    const walletPath = this._binary('monero-wallet-cli.exe');
     if (!fs.existsSync(daemonPath)) throw new Error('Bundled monerod.exe is missing.');
-    if (!fs.existsSync(walletPath)) throw new Error('Bundled monero-wallet-cli.exe is missing.');
 
     fs.mkdirSync(this.chainDir, { recursive: true });
     fs.mkdirSync(this.walletDir, { recursive: true });
     this.nodeError = null;
     this.nodeExit = null;
+    this.externalDaemon = false;
     this.nodeStartedAt = Date.now();
     this.nodeStopping = false;
     this.logBuffers = { stdout: '', stderr: '' };
@@ -180,6 +187,24 @@ class LocalNodeController {
     this._appendLog('Node process starting.');
 
     return { started: true };
+  }
+
+  async _hasExistingDaemon() {
+    try {
+      const response = await this.fetchImpl(`${RPC_URL}/get_info`, {
+        signal: AbortSignal.timeout(1500)
+      });
+      if (!response.ok) return false;
+      const info = await response.json();
+      return info.status === 'OK';
+    } catch (error) {
+      if (error.code === 'ECONNREFUSED' || error.code === 'ECONNRESET' ||
+          error.name === 'AbortError' || error.name === 'TimeoutError' ||
+          error.cause?.code === 'ECONNREFUSED' || error.cause?.code === 'ECONNRESET') {
+        return false;
+      }
+      throw new Error(`Could not check for an existing Numista daemon: ${error.message}`);
+    }
   }
 
   _attachLogStream(stream, source) {
@@ -208,7 +233,7 @@ class LocalNodeController {
   }
 
   async getStatus() {
-    const exited = !this.nodeProcess || Boolean(this.nodeExit);
+    const exited = !this.externalDaemon && (!this.nodeProcess || Boolean(this.nodeExit));
     if (exited) {
       return {
         online: false,
@@ -309,7 +334,7 @@ class LocalNodeController {
   async startMining(address, threads) {
     assertAddress(address);
     assertThreads(threads, this.maxThreads);
-    if (!this.nodeProcess || this.nodeExit || this.nodeStopping) {
+    if ((!this.nodeProcess || this.nodeExit) && !this.externalDaemon || this.nodeStopping) {
       throw new Error('Start the local node before starting mining.');
     }
     const info = await this._rpc('get_info');
@@ -526,6 +551,10 @@ class LocalNodeController {
   }
 
   async stop() {
+    if (this.externalDaemon) {
+      this.externalDaemon = false;
+      return { stopped: true, external: true };
+    }
     const child = this.nodeProcess;
     if (!child || this.nodeExit) return { stopped: true };
 

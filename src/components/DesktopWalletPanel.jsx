@@ -233,6 +233,7 @@ export default function DesktopWalletPanel({ active, onAddressChange, user }) {
                   <div className="rounded-lg bg-slate-950 p-4"><div className="text-xs text-slate-500">Total balance</div><div className="mt-2 font-mono text-2xl font-bold text-white">{formatNum(wallet.balance)} <small className="text-sm text-slate-400">NUM</small></div></div>
                   <div className="rounded-lg bg-slate-950 p-4"><div className="text-xs text-slate-500">Unlocked balance</div><div className="mt-2 font-mono text-2xl font-bold text-emerald-300">{formatNum(wallet.unlockedBalance)} <small className="text-sm text-slate-400">NUM</small></div></div>
                 </div>
+                {wallet.blocks_to_unlock > 0 && <p className="text-xs text-amber-300">{wallet.blocks_to_unlock} blocks until pending NUM becomes spendable.</p>}
                 <div>
                   <div className="mb-1 text-xs font-semibold text-slate-400">Solo-mining primary address (S...)</div>
                   <div className="flex gap-2">

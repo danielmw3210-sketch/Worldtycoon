@@ -1,6 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const vm = require('node:vm');
 
 const configPath = require.resolve('../electron-builder.online.cjs');
@@ -166,46 +169,143 @@ test('solo-mining accepts S primary addresses and rejects u deposit subaddresses
   assert.equal(isPrimaryMiningAddress('S-not-an-address'), false);
 });
 
-test('All-in-One create-wallet IPC returns the generated S primary address', async () => {
+test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops its process', async () => {
   const handlers = {};
   const expectedAddress = `S${'1'.repeat(94)}`;
-  class StubNodeController {
-    constructor() {}
-    stop() { return Promise.resolve({ stopped: true }); }
-    createLocalWallet(name, password) {
-      return Promise.resolve({ name, password, address: expectedAddress });
-    }
-  }
+  const recoveryPhrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual adapt';
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worldtycoon-wallet-rpc-'));
+  const walletDir = path.join(root, 'user-data', 'numista-wallets');
+  const binaryPath = path.join(root, 'resources', 'bin', 'win', 'monero-wallet-rpc.exe');
+  fs.mkdirSync(path.dirname(binaryPath), { recursive: true });
+  fs.writeFileSync(binaryPath, '');
+  const calls = [];
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.kill = signal => {
+    child.exitCode = 0;
+    child.emit('exit', 0, signal);
+    return true;
+  };
+  const responses = {
+    get_version: { version: 1 },
+    create_wallet: {},
+    open_wallet: {},
+    get_address: { address: expectedAddress },
+    query_key: { key: recoveryPhrase },
+    refresh: {},
+    get_balance: {
+      balance: 12500000000000,
+      unlocked_balance: 4250000000000,
+      blocks_to_unlock: 60
+    },
+    transfer: { tx_hash: 'a'.repeat(64) },
+    close_wallet: {}
+  };
+  let lockCalls = 0;
+  const appListeners = {};
   const electron = {
     app: {
-      getPath: () => '/tmp/worldtycoon-user-data',
-      isPackaged: false,
+      getPath: () => path.join(root, 'user-data'),
+      isPackaged: true,
       whenReady: () => Promise.resolve(),
-      on: () => {},
+      requestSingleInstanceLock: () => { lockCalls += 1; return true; },
+      on: (event, handler) => { appListeners[event] = handler; },
       quit: () => {}
     },
     dialog: { showErrorBox: message => assert.fail(message) },
     ipcMain: { handle: (channel, handler) => { handlers[channel] = handler; } }
   };
-  vm.runInNewContext(fs.readFileSync(require.resolve('./allinone.cjs'), 'utf8'), {
-    require: name => {
-      if (name === 'electron') return electron;
-      if (name === './allinone-node.cjs') return { LocalNodeController: StubNodeController };
-      if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
-      if (name === './main.cjs') return {};
-      throw new Error(`Unexpected require: ${name}`);
-    },
-    process: { env: { PORT: '49152' }, resourcesPath: '/tmp/resources' },
-    URL,
-    console
-  });
-  await new Promise(resolve => setImmediate(resolve));
-  const sender = { mainFrame: { url: 'http://127.0.0.1:49152/' } };
-  const result = await handlers['numista:create-wallet'](
-    { sender, senderFrame: sender.mainFrame },
-    'test-player',
-    'wallet-password'
-  );
-  assert.equal(result.address, expectedAddress);
-  assert.equal(result.name, 'test-player');
+  try {
+    vm.runInNewContext(fs.readFileSync(require.resolve('./allinone.cjs'), 'utf8'), {
+      require: name => {
+        if (name === 'electron') return electron;
+        if (name === 'node:child_process') return { spawn: (...args) => { calls.push({ spawn: args }); return child; } };
+        if (name === 'node:fs') return fs;
+        if (name === 'node:path') return path;
+        if (name === './allinone-node.cjs') return {
+          LocalNodeController: class {
+            constructor() {}
+            stop() { return Promise.resolve({ stopped: true }); }
+          },
+          assertAddress: address => assert.match(address, /^S[1-9A-HJ-NP-Za-km-z]{49,119}$/),
+          assertWalletInput: (name, password) => {
+            assert.match(name, /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/);
+            assert.equal(password, 'wallet-password');
+          }
+        };
+        if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
+        if (name === './main.cjs') return {};
+        throw new Error(`Unexpected require: ${name}`);
+      },
+      process: { env: { PORT: '49152' }, resourcesPath: path.join(root, 'resources') },
+      __dirname: path.dirname(require.resolve('./allinone.cjs')),
+      AbortSignal,
+      setTimeout,
+      clearTimeout,
+      fetch: async (url, options) => {
+        assert.equal(url, 'http://127.0.0.1:48084/json_rpc');
+        const request = JSON.parse(options.body);
+        calls.push({ request });
+        if (request.method === 'create_wallet') {
+          fs.writeFileSync(`${request.params.filename}.keys`, 'keys');
+        }
+        return { ok: true, json: async () => ({ result: responses[request.method] }) };
+      },
+      URL,
+      console
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(lockCalls, 1);
+    const sender = { mainFrame: { url: 'http://127.0.0.1:49152/' } };
+    const event = { sender, senderFrame: sender.mainFrame };
+    const result = await handlers['numista:create-wallet'](event, 'test-player', 'wallet-password');
+    assert.deepEqual({ ...result }, {
+      name: 'test-player',
+      address: expectedAddress,
+      balance: 12.5,
+      unlockedBalance: 4.25,
+      blocks_to_unlock: 60,
+      recoveryPhrase
+    });
+    assert.deepEqual(handlers['numista:list-wallets'](event), ['test-player']);
+    const status = await handlers['numista:get-wallet-status'](event, 'test-player', 'wallet-password');
+    assert.equal(status.blocks_to_unlock, 60);
+    const sent = await handlers['numista:send-num'](event, 'test-player', 'wallet-password', expectedAddress, 0.125);
+    assert.deepEqual({ ...sent }, { submitted: true, txHash: 'a'.repeat(64) });
+    fs.writeFileSync(path.join(walletDir, 'existing.keys'), 'keys');
+    const opened = await handlers['numista:open-wallet'](event, 'existing', 'wallet-password');
+    assert.equal(opened.name, 'existing');
+    const seed = await handlers['numista:get-wallet-seed'](event, 'existing', 'wallet-password');
+    assert.equal(seed.recoveryPhrase, recoveryPhrase);
+    const requests = calls.filter(call => call.request).map(call => call.request);
+    assert.ok(requests.some(request => request.method === 'refresh'));
+    assert.equal(requests.find(request => request.method === 'open_wallet').params.filename,
+      path.join(walletDir, 'existing'));
+    assert.deepEqual(requests.find(request => request.method === 'create_wallet').params, {
+      filename: path.join(walletDir, 'test-player'),
+      password: 'wallet-password',
+      language: 'English'
+    });
+    assert.deepEqual(requests.find(request => request.method === 'transfer').params.destinations, [
+      { address: expectedAddress, amount: 125000000000 }
+    ]);
+    const spawned = calls.find(call => call.spawn).spawn;
+    assert.equal(spawned[0], binaryPath);
+    assert.deepEqual(Array.from(spawned[1]), [
+      '--rpc-bind-ip=127.0.0.1',
+      '--rpc-bind-port=48084',
+      '--disable-rpc-login',
+      '--wallet-dir', walletDir,
+      '--daemon-address', '127.0.0.1:48081',
+      '--numista-mainnet'
+    ]);
+    let prevented = false;
+    appListeners['before-quit']({ preventDefault: () => { prevented = true; } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(prevented, true);
+    assert.equal(child.exitCode, 0);
+    assert.equal(spawned[2].stdio[1], 'ignore');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -347,9 +347,25 @@ class ChainLedger {
       ...Object.keys(this.state.usernames),
       ...userManager.allUsernames()
     ]);
+    const inFlightUsernames = new Set();
+    const addInFlightUsername = value => {
+      const username = String(value || '').trim().replace(/^@/, '').toLowerCase();
+      if (username) inFlightUsernames.add(username);
+    };
+    for (const job of mintQueue.listActive()) {
+      addInFlightUsername(job.username);
+      addInFlightUsername(job.snapshot?.from);
+      addInFlightUsername(job.snapshot?.to);
+      for (const step of job.steps || []) {
+        addInFlightUsername(step.operation?.from);
+        addInFlightUsername(step.operation?.to);
+        addInFlightUsername(step.operation?.recipient);
+      }
+    }
 
     const mismatches = [];
     for (const username of usernames) {
+      if (inFlightUsernames.has(username)) continue;
       const rec = this.ensure(username);
       // In-flight movements are not yet reflected as confirmed chain balance.
       // Reconcile against live chain truth

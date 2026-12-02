@@ -116,3 +116,41 @@ test('a pending username registration cannot leave a level-up or NUM reservation
   assert.equal(chainLedger.getBalance('audit-upgrader').available, 100);
   assert.equal(chainLedger.getBalance('audit-upgrader').locked, 0);
 });
+
+test('ledger reconciliation defers accounts touched by in-flight chain transfers', async () => {
+  const previousAdapter = chainLedger.adapter;
+  const onChainBalances = {
+    'audit-newcomer': 90_000,
+    'audit-counterparty': 110_000,
+    'audit-upgrader': 100_000
+  };
+  chainLedger.adapter = {
+    capabilities: async () => ({ mode: 'simulate' }),
+    getAssetBalance: async (_assetId, username) => onChainBalances[username] ?? 0
+  };
+  chainLedger.lock('audit-newcomer', 10);
+  mintQueue.jobs.push({
+    status: 'confirming',
+    username: 'audit-newcomer',
+    steps: [{
+      operation: { kind: 'transfer', from: 'audit-newcomer', to: 'audit-counterparty' }
+    }]
+  });
+
+  try {
+    const duringTransfer = await chainLedger.reconcile();
+    assert.deepEqual(duringTransfer.mismatches, []);
+    assert.equal(chainLedger.getBalance('audit-newcomer').settled, 90);
+    assert.equal(chainLedger.getBalance('audit-counterparty').settled, 100);
+
+    chainLedger.settleSpend('audit-newcomer', 10);
+    chainLedger.receiveChain('audit-counterparty', 10);
+    mintQueue.jobs = [];
+    const afterTransfer = await chainLedger.reconcile();
+    assert.deepEqual(afterTransfer.mismatches, []);
+    assert.equal(chainLedger.getBalance('audit-counterparty').settled, 110);
+  } finally {
+    chainLedger.adapter = previousAdapter;
+    mintQueue.jobs = [];
+  }
+});

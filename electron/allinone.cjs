@@ -63,7 +63,6 @@ app.whenReady().then(async () => {
   process.env.NUMISTA_NETWORK = 'mainnet';
   process.env.NUMISTA_CHAIN_MODE = 'live';
   process.env.NUMISTA_DAEMON_RPC = 'http://127.0.0.1:48081';
-  await node.start();
   require('./main.cjs');
 }).catch(error => {
   dialog.showErrorBox('Worldtycoon All-in-One could not start', error.message);

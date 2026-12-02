@@ -15,7 +15,7 @@ if (serverUrl.protocol !== 'https:' || serverUrl.username || serverUrl.password 
 }
 
 const binaryDir = path.join(__dirname, 'resources', 'bin', 'win');
-for (const name of ['monerod.exe', 'monero-wallet-cli.exe']) {
+for (const name of ['monerod.exe', 'monero-wallet-cli.exe', 'monero-wallet-rpc.exe']) {
   if (!fs.existsSync(path.join(binaryDir, name))) {
     throw new Error(`Missing ${name}; populate resources/bin/win before building the All-in-One installer.`);
   }
@@ -40,7 +40,7 @@ module.exports = {
   extraResources: [{
     from: 'resources/bin/win',
     to: 'bin/win',
-    filter: ['monerod.exe', 'monero-wallet-cli.exe', '*.dll']
+    filter: ['monerod.exe', 'monero-wallet-cli.exe', 'monero-wallet-rpc.exe', '*.dll']
   }],
   extraMetadata: {
     main: 'electron/allinone.cjs',

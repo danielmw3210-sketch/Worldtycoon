@@ -53,6 +53,9 @@ Numista mainnet asset and wallet RPCs, with separate simulation and testnet mode
   Numista node/pool and wallet address. The built-in pool and legacy local
   share API are disabled because their share verification and payout
   accounting are not production-ready; use a trusted external pool instead.
+  The Windows All-in-One app offers manual local node controls and enables its
+  solo miner only after mainnet synchronization; playing the hosted game alone
+  does not start or sync a local node.
 - **Chain modes:** Use a local simulated chain for development, or connect a
   compatible Numista daemon and wallet RPC for mainnet or testnet operations.
 
@@ -290,16 +293,29 @@ returning from checkout does not automatically reopen the desktop window.
 
 ## Windows All-in-One node and miner
 
-The separate All-in-One installer includes the Numista mainnet daemon and
-wallet CLI. It starts `monerod.exe` on loopback RPC port 48081 and keeps chain
-data and wallets under the user's Electron `userData/numista-chain` directory,
-so they persist across application updates. The desktop workspace has Game,
-Node, Mining, Wallet, and Explorer tabs. The game stays mounted while switching
-tabs; node and solo mining controls operate on the persistent background
-daemon. The wallet tab supports local wallet creation/opening, balances,
-receive-address copying, and confirmed NUM sends. Back up the recovery phrase
-offline and verify every destination before sending; transfers are irreversible.
-Closing the app asks the daemon to stop and falls back to terminating its process.
+The All-in-One installer includes the Numista mainnet daemon, wallet CLI, wallet
+RPC binary, and runtime DLLs. It opens the hosted game
+`https://me.tail6f9a35.ts.net:10000` without starting a local node. Start, stop,
+and restart the local `monerod.exe` from the Node tab when you want to sync or
+use local chain tools. The daemon binds RPC to loopback port 48081, and chain
+data and wallets persist under the user's Electron
+`userData/numista-chain` directory. The desktop workspace has Game, Node,
+Mining, Wallet, and Explorer tabs. Local RandomX mining is available only after
+the node is running and synchronized. The wallet tab supports local wallet
+creation/opening, balances, receive-address copying, and confirmed NUM sends.
+Back up the recovery phrase offline and verify every destination before
+sending; transfers are irreversible. Closing the app asks the daemon to stop
+and falls back to terminating its process.
+
+### Mainnet readiness
+
+The desktop now packages a Numista mainnet-capable Windows release binary and
+provides opt-in local node, wallet, and solo-mining controls. This is
+mainnet-oriented functionality, not a production-readiness or security
+certification: the game remains experimental, live asset operations may affect
+real funds, and transaction recovery limitations above still apply. The hosted
+game can be played without syncing a local chain. Local node data can require
+substantial disk space and sync time; keep RPC bound to loopback.
 
 The local game UI sends `/api/*` requests to the configured public HTTPS
 `WORLD_TYCOON_SERVER_URL`. Local node status, mining, and wallet controls
@@ -308,21 +324,22 @@ continue to use the loopback daemon RPC; its RPC port must not be exposed.
 The GitHub Actions workflow downloads the latest
 `numista-windows-x64.zip` release from `danielmw3210-sketch/numstacoin`,
 verifies its published SHA-256 digest when available, and stages the daemon,
-wallet CLI, and adjacent runtime DLLs in the ignored
+wallet CLI, wallet RPC, and runtime DLLs in the ignored
 `resources/bin/win/` directory. It then builds both the existing online
 installer and the separate All-in-One installer. The workflow does not publish
 either installer to a GitHub Release automatically.
 
-To build locally, place `monerod.exe`, `monero-wallet-cli.exe`, and their
-required runtime DLLs in `resources/bin/win/`, configure the public API origin,
-then run:
+To build locally, place `monerod.exe`, `monero-wallet-cli.exe`,
+`monero-wallet-rpc.exe`, and their required runtime DLLs in
+`resources/bin/win/`, configure the public API origin, then run:
 
 ```powershell
 $env:WORLD_TYCOON_SERVER_URL = "https://game.example.com"
 npm run desktop:build:allinone:win
 ```
 
-The All-in-One installer is written to `steam-build/allinone/`. Initial
+The All-in-One installer is written to `steam-build/allinone/`. Players who only
+want the hosted game do not need to start or sync the local node. Initial
 mainnet synchronization may take a long time and use substantial disk space.
 Keep the daemon RPC bound to loopback; do not expose port 48081 publicly.
 

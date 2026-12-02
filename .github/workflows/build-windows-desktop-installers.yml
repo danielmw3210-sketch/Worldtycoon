@@ -1,0 +1,64 @@
+name: Build Windows desktop installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: Public HTTPS origin of the shared game server
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run test:desktop
+      - name: Download and stage Numista release binaries
+        shell: pwsh
+        run: ./scripts/stage-numista-windows.ps1
+      - name: Verify staged Numista binaries
+        shell: pwsh
+        run: |
+          $daemon = Get-Item 'resources/bin/win/monerod.exe' -ErrorAction SilentlyContinue
+          $wallet = Get-Item 'resources/bin/win/monero-wallet-cli.exe' -ErrorAction SilentlyContinue
+          $walletRpc = Get-Item 'resources/bin/win/monero-wallet-rpc.exe' -ErrorAction SilentlyContinue
+          if (-not $daemon -or -not $wallet -or -not $walletRpc) {
+            throw 'Numista release must contain monerod.exe, monero-wallet-cli.exe, and monero-wallet-rpc.exe.'
+          }
+
+          $daemonHelp = (& $daemon.FullName --help 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $daemonHelp -notmatch '--numista-mainnet') {
+            throw 'Numista release daemon does not support --numista-mainnet.'
+          }
+          $walletHelp = (& $wallet.FullName --help 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $walletHelp -notmatch '--numista-mainnet') {
+            throw 'Numista release wallet does not support --numista-mainnet.'
+          }
+          & $daemon.FullName --version
+      - run: npm run desktop:build:allinone:win
+        env:
+          WORLD_TYCOON_SERVER_URL: ${{ inputs.server_url }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Worldtycoon-Windows-allinone-installer
+          path: steam-build/allinone/*.exe
+          if-no-files-found: error
+      - run: npm run desktop:build:online:win
+        env:
+          WORLD_TYCOON_SERVER_URL: ${{ inputs.server_url }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Worldtycoon-Windows-online-installer
+          path: steam-build/online/*.exe
+          if-no-files-found: error

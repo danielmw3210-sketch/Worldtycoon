@@ -50,18 +50,18 @@ test('online window loads the shared server and keeps other origins out', async 
     session: { defaultSession: { setPermissionRequestHandler: handler => { permissionHandler = handler; } } }
   };
   vm.runInNewContext(fs.readFileSync(require.resolve('./online.cjs'), 'utf8'), {
-    require: name => name === 'electron' ? electron : { worldtycoonServerUrl: 'https://game.example.com' },
+    require: name => name === 'electron' ? electron : { worldtycoonServerUrl: 'https://me.tail6f9a35.ts.net:10000' },
     URL
   });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(window.url, 'https://game.example.com');
+  assert.equal(window.url, 'https://me.tail6f9a35.ts.net:10000');
   assert.equal(window.options.webPreferences.nodeIntegration, false);
   let deniedPermission;
   permissionHandler(null, 'camera', value => { deniedPermission = value; });
   assert.equal(deniedPermission, false);
   let prevented = false;
   const event = { preventDefault: () => { prevented = true; } };
-  handlers['will-navigate'](event, 'https://game.example.com/play');
+  handlers['will-navigate'](event, 'https://me.tail6f9a35.ts.net:10000/play');
   assert.equal(prevented, false);
   handlers['will-redirect'](event, 'https://checkout.example.com/');
   assert.equal(prevented, true);

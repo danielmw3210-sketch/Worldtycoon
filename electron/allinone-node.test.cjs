@@ -58,31 +58,48 @@ test('node starts with persistent chain data and binds its RPC to loopback', asy
         calls.push(args);
         return child;
       },
-      fetchImpl: async (_url, options) => {
-        const request = JSON.parse(options.body);
-        if (request.method === 'stop_daemon') {
+      fetchImpl: async (url, options) => {
+        if (url.endsWith('/stop_daemon')) {
           child.exitCode = 0;
           child.emit('exit', 0, null);
+          return restResponse({ status: 'OK' });
         }
-        return response({ height: 12, target_height: 20 });
+        return response({ height: 12, target_height: 12 });
       },
       startupTimeoutMs: 1000
     });
 
+    assert.deepEqual(await node.getStatus(), {
+      online: false,
+      state: 'stopped',
+      error: null,
+      height: 0,
+      targetHeight: 0,
+      incomingPeers: 0,
+      outgoingPeers: 0,
+      peers: 0,
+      networkHashrate: 0,
+      hashrate: 0,
+      miningThreads: 0,
+      blocksFound: 0,
+      isMining: false,
+      logs: []
+    });
     await node.start();
     assert.equal(node.chainDir, path.join(root, 'user-data', 'numista-chain'));
     assert.equal(calls[0][0], path.join(binaryDir, 'monerod.exe'));
     assert.deepEqual(calls[0][1], [
       '--non-interactive',
-      '--data-dir', node.chainDir,
-      '--add-priority-node=79.72.95.24:48080',
       '--numista-mainnet',
+      '--data-dir', node.chainDir,
       '--rpc-bind-ip=127.0.0.1',
-      '--rpc-bind-port=48081'
+      '--rpc-bind-port=48081',
+      '--add-priority-node=79.72.95.24:48080'
     ]);
     assert.equal(calls[0][1].includes('--restricted-rpc'), false);
     assert.equal(calls[0][2].cwd, node.chainDir);
 
+    assert.equal((await node.getStatus()).state, 'running');
     assert.deepEqual(await node.stop(), { stopped: true });
     await node.restart();
     assert.equal(calls.length, 2);
@@ -117,10 +134,52 @@ test('startup failure includes the daemon diagnostic output', async () => {
       startupTimeoutMs: 1000
     });
 
-    await assert.rejects(
-      node.start(),
-      /Numista node exited before RPC became available \(code 1\)\.[\s\S]*unrecognised option '--numista-mainnet'/
-    );
+    await node.start();
+    await new Promise(resolve => setImmediate(resolve));
+    const status = await node.getStatus();
+    assert.equal(status.state, 'stopped');
+    assert.match(status.error, /Node exited \(code 1\)/);
+    assert.match(status.logs.join('\n'), /unrecognised option '--numista-mainnet'/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a starting node can be stopped through the REST endpoint and becomes stopped', async () => {
+  const root = tempDirectory();
+  try {
+    createBinaries(root);
+    const child = new EventEmitter();
+    child.exitCode = null;
+    child.kill = () => {
+      child.exitCode = 0;
+      child.emit('exit', 0, null);
+      return true;
+    };
+    const requests = [];
+    const node = new LocalNodeController({
+      userDataPath: path.join(root, 'user-data'),
+      projectRoot: root,
+      platform: 'win32',
+      spawnProcess: () => child,
+      fetchImpl: async (url, options) => {
+        requests.push({ url, options });
+        if (url.endsWith('/stop_daemon')) {
+          child.exitCode = 0;
+          child.emit('exit', 0, null);
+          return restResponse({ status: 'OK' });
+        }
+        throw new Error('ECONNREFUSED');
+      }
+    });
+
+    await node.start();
+    assert.equal((await node.getStatus()).state, 'starting');
+    assert.deepEqual(await node.stop(), { stopped: true });
+    assert.equal(requests[1].url, 'http://127.0.0.1:48081/stop_daemon');
+    assert.equal(requests[1].options.method, 'POST');
+    assert.equal(requests[1].options.body, '{}');
+    assert.equal((await node.getStatus()).state, 'stopped');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -129,23 +188,25 @@ test('startup failure includes the daemon diagnostic output', async () => {
 test('status reports node and REST mining state, and mining uses bounded REST parameters', async () => {
   const root = tempDirectory();
   const requests = [];
+  let nodeInfo = {
+    height: 44,
+    target_height: 50,
+    difficulty: 1200,
+    target: 120,
+    incoming_connections_count: 2,
+    outgoing_connections_count: 3
+  };
   try {
     const node = new LocalNodeController({
       userDataPath: path.join(root, 'user-data'),
       platform: 'win32',
       startupTimeoutMs: 1000,
+      cpuCount: 4,
       fetchImpl: async (url, options) => {
         const body = JSON.parse(options.body);
         requests.push({ url, method: options.method, body });
         if (url.endsWith('/json_rpc') && body.method === 'get_info') {
-          return response({
-            height: 44,
-            target_height: 50,
-            difficulty: 1200,
-            target: 120,
-            incoming_connections_count: 2,
-            outgoing_connections_count: 3
-          });
+          return response(nodeInfo);
         }
         if (url.endsWith('/mining_status')) {
           return restResponse({ active: true, speed: 45, threads_count: 3 });
@@ -164,6 +225,7 @@ test('status reports node and REST mining state, and mining uses bounded REST pa
     const { logs, ...statusWithoutLogs } = status;
     assert.deepEqual(statusWithoutLogs, {
       online: true,
+      state: 'running',
       height: 44,
       targetHeight: 50,
       incomingPeers: 2,
@@ -184,6 +246,7 @@ test('status reports node and REST mining state, and mining uses bounded REST pa
       body: {}
     });
 
+    nodeInfo = { ...nodeInfo, height: 50, target_height: 50 };
     await node.startMining(rewardAddress, 3);
     assert.deepEqual(requests.at(-1), {
       url: 'http://127.0.0.1:48081/start_mining',
@@ -213,11 +276,39 @@ test('mining REST failures are surfaced instead of reported as successful', asyn
     const node = new LocalNodeController({
       userDataPath: path.join(root, 'user-data'),
       platform: 'win32',
-      fetchImpl: async () => restResponse({ status: 'Failed, wrong address' })
+      fetchImpl: async url => url.endsWith('/json_rpc')
+        ? response({ height: 10, target_height: 10 })
+        : restResponse({ status: 'Failed, wrong address' })
     });
+    node.nodeProcess = new EventEmitter();
+    node.nodeExit = null;
 
     await assert.rejects(node.startMining(rewardAddress, 1), /Failed, wrong address/);
     await assert.rejects(node.stopMining(), /Failed, wrong address/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('mining is rejected while the local node is stopped or syncing', async () => {
+  const root = tempDirectory();
+  try {
+    let nodeInfo = { height: 8, target_height: 10 };
+    const node = new LocalNodeController({
+      userDataPath: path.join(root, 'user-data'),
+      platform: 'win32',
+      fetchImpl: async url => {
+        if (url.endsWith('/json_rpc')) return response(nodeInfo);
+        return restResponse({ status: 'OK' });
+      }
+    });
+
+    await assert.rejects(node.startMining(rewardAddress, 1), /Start the local node/);
+    node.nodeProcess = new EventEmitter();
+    node.nodeExit = null;
+    await assert.rejects(node.startMining(rewardAddress, 1), /Sync the local node before mining \(height 8 of 10\)/);
+    nodeInfo = { height: 10, target_height: 10 };
+    assert.deepEqual(await node.startMining(rewardAddress, 1), { started: true });
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -368,4 +459,41 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
     ['numista:get-wallet-seed', 'wallet', 'password'],
     ['numista:send-coins', 'wallet', 'password', rewardAddress, 1]
   ]);
+});
+
+test('All-in-One app opens the hosted game without starting the local node', async () => {
+  let nodeStartCalls = 0;
+  let mainLoaded = false;
+  class StubNodeController {
+    constructor() {}
+    start() { nodeStartCalls += 1; }
+    stop() { return Promise.resolve({ stopped: true }); }
+    getStatus() { return Promise.resolve({ state: 'stopped' }); }
+  }
+  const electron = {
+    app: {
+      getPath: () => '/tmp/worldtycoon-user-data',
+      isPackaged: false,
+      whenReady: () => Promise.resolve(),
+      on: () => {},
+      quit: () => {}
+    },
+    dialog: { showErrorBox: message => assert.fail(message) },
+    ipcMain: { handle: () => {} }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'allinone.cjs'), 'utf8'), {
+    require: name => {
+      if (name === 'electron') return electron;
+      if (name === './allinone-node.cjs') return { LocalNodeController: StubNodeController };
+      if (name === '../package.json') return { worldtycoonServerUrl: 'https://me.tail6f9a35.ts.net:10000' };
+      if (name === './main.cjs') { mainLoaded = true; return {}; }
+      throw new Error(`Unexpected require: ${name}`);
+    },
+    process: { env: {}, resourcesPath: '/tmp/resources' },
+    URL,
+    console
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nodeStartCalls, 0);
+  assert.equal(mainLoaded, true);
 });

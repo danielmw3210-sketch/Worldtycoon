@@ -66,10 +66,6 @@ function extractSeedPhrase(output) {
   return null;
 }
 
-function wait(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 class LocalNodeController {
   constructor({
     userDataPath,
@@ -97,6 +93,8 @@ class LocalNodeController {
     this.nodeProcess = null;
     this.nodeError = null;
     this.nodeExit = null;
+    this.nodeStartedAt = null;
+    this.nodeStopping = false;
     this.logs = [];
     this.logBuffers = { stdout: '', stderr: '' };
     this.blocksFound = 0;
@@ -146,7 +144,7 @@ class LocalNodeController {
     if (this.platform !== 'win32') {
       throw new Error('The All-in-One node build is currently supported on Windows only.');
     }
-    if (this.nodeProcess && !this.nodeExit) return this.waitUntilReady();
+    if (this.nodeProcess && !this.nodeExit) return { started: true };
 
     const daemonPath = this._binary('monerod.exe');
     const walletPath = this._binary('monero-wallet-cli.exe');
@@ -157,14 +155,16 @@ class LocalNodeController {
     fs.mkdirSync(this.walletDir, { recursive: true });
     this.nodeError = null;
     this.nodeExit = null;
+    this.nodeStartedAt = Date.now();
+    this.nodeStopping = false;
     this.logBuffers = { stdout: '', stderr: '' };
     this.nodeProcess = this.spawnProcess(daemonPath, [
       '--non-interactive',
-      '--data-dir', this.chainDir,
-      `--add-priority-node=${DEFAULT_SEED_PEER}`,
       '--numista-mainnet',
+      '--data-dir', this.chainDir,
       '--rpc-bind-ip=127.0.0.1',
-      '--rpc-bind-port=48081'
+      '--rpc-bind-port=48081',
+      `--add-priority-node=${DEFAULT_SEED_PEER}`
     ], {
       cwd: this.chainDir,
       windowsHide: true,
@@ -179,7 +179,7 @@ class LocalNodeController {
     this._attachLogStream(this.nodeProcess.stderr, 'stderr');
     this._appendLog('Node process starting.');
 
-    return this.waitUntilReady();
+    return { started: true };
   }
 
   _attachLogStream(stream, source) {
@@ -207,41 +207,34 @@ class LocalNodeController {
     if (this.logs.length > 300) this.logs.splice(0, this.logs.length - 300);
   }
 
-  async waitUntilReady() {
-    const deadline = Date.now() + this.startupTimeoutMs;
-    let lastError;
-    const exitedBeforeReady = () => {
-      const code = this.nodeExit.code ?? 'unknown';
-      const output = this.logs.slice(-20).map(line => line.replace(/^\S+ \[[^\]]+\] /, '')).join('\n');
-      return new Error(
-        `Numista node exited before RPC became available (code ${code}).` +
-        (output ? `\n\nDaemon output:\n${output}` : '')
-      );
-    };
-    while (Date.now() < deadline) {
-      if (this.nodeError) throw new Error(`Could not start Numista node: ${this.nodeError.message}`);
-      if (this.nodeExit) throw exitedBeforeReady();
-      try {
-        const info = await this._rpc('get_info', {}, 1500);
-        if (this.nodeExit) throw exitedBeforeReady();
-        return info;
-      } catch (error) {
-        lastError = error;
-        if (this.nodeError || this.nodeExit) continue;
-        await wait(400);
-      }
-    }
-    throw new Error(`Numista node RPC did not become ready: ${lastError?.message || 'startup timed out'}`);
-  }
-
   async getStatus() {
     const exited = !this.nodeProcess || Boolean(this.nodeExit);
     if (exited) {
       return {
         online: false,
+        state: 'stopped',
         error: this.nodeError?.message || (this.nodeExit && this.nodeExit.code !== 0
           ? `Node exited (code ${this.nodeExit.code ?? 'unknown'}).`
           : null),
+        height: 0,
+        targetHeight: 0,
+        incomingPeers: 0,
+        outgoingPeers: 0,
+        peers: 0,
+        networkHashrate: 0,
+        hashrate: 0,
+        miningThreads: 0,
+        blocksFound: this.blocksFound,
+        isMining: false,
+        logs: this.logs.slice(-200)
+      };
+    }
+
+    if (this.nodeError) {
+      return {
+        online: false,
+        state: 'error',
+        error: `Could not start Numista node: ${this.nodeError.message}`,
         height: 0,
         targetHeight: 0,
         incomingPeers: 0,
@@ -260,9 +253,12 @@ class LocalNodeController {
     try {
       info = await this._rpc('get_info');
     } catch (error) {
+      const starting = !this.nodeStopping &&
+        Date.now() - this.nodeStartedAt < this.startupTimeoutMs;
       return {
         online: false,
-        error: error.message,
+        state: this.nodeStopping ? 'stopping' : starting ? 'starting' : 'error',
+        error: starting || this.nodeStopping ? null : error.message,
         height: 0,
         targetHeight: 0,
         incomingPeers: 0,
@@ -289,6 +285,7 @@ class LocalNodeController {
     const targetSeconds = Number(info.target) || 120;
     return {
       online: true,
+      state: this.nodeStopping ? 'stopping' : 'running',
       height: Number(info.height) || 0,
       targetHeight: Number(info.target_height) || Number(info.height) || 0,
       incomingPeers,
@@ -312,6 +309,15 @@ class LocalNodeController {
   async startMining(address, threads) {
     assertAddress(address);
     assertThreads(threads, this.maxThreads);
+    if (!this.nodeProcess || this.nodeExit || this.nodeStopping) {
+      throw new Error('Start the local node before starting mining.');
+    }
+    const info = await this._rpc('get_info');
+    const height = Number(info.height) || 0;
+    const targetHeight = Number(info.target_height) || height;
+    if (height < targetHeight) {
+      throw new Error(`Sync the local node before mining (height ${height} of ${targetHeight}).`);
+    }
     const result = await this._daemonPost('start_mining', {
       miner_address: address,
       threads_count: Number(threads),
@@ -520,22 +526,33 @@ class LocalNodeController {
     const child = this.nodeProcess;
     if (!child || this.nodeExit) return { stopped: true };
 
+    this.nodeStopping = true;
+    let gracefulRequestSent = true;
     try {
-      await this._rpc('stop_daemon', {}, 3000);
+      await this._daemonPost('stop_daemon', {}, 3000);
     } catch (error) {
+      gracefulRequestSent = false;
       console.warn(`Numista stop_daemon request failed; sending SIGTERM: ${error.message}`);
     }
 
-    if (await this._waitForExit(child, 5000)) return { stopped: true };
-    child.kill('SIGTERM');
-    if (!await this._waitForExit(child, 3000)) {
-      throw new Error('Numista node did not stop after the shutdown request.');
+    try {
+      if (await this._waitForExit(child, gracefulRequestSent ? 5000 : 500)) {
+        return { stopped: true };
+      }
+      child.kill('SIGTERM');
+      if (!await this._waitForExit(child, 3000)) {
+        throw new Error('Numista node did not stop after the shutdown request.');
+      }
+      return { stopped: true };
+    } finally {
+      this.nodeStopping = false;
     }
-    return { stopped: true };
   }
 
   _waitForExit(child, timeoutMs) {
-    if (this.nodeExit || child.exitCode !== null) return Promise.resolve(true);
+    if (this.nodeExit || (child.exitCode !== null && child.exitCode !== undefined)) {
+      return Promise.resolve(true);
+    }
     return new Promise(resolve => {
       const onExit = () => {
         clearTimeout(timeout);

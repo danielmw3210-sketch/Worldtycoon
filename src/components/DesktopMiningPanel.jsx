@@ -29,6 +29,18 @@ export default function DesktopMiningPanel({ active, walletAddress }) {
 
   const isMining = status?.isMining === true;
   const validAddress = ADDRESS_RE.test(address.trim());
+  const targetHeight = Number(status?.targetHeight) || Number(status?.height) || 0;
+  const height = Number(status?.height) || 0;
+  const isSynced = status?.online === true && height >= targetHeight;
+  const unavailableReason = !status
+    ? 'Checking local node status…'
+    : !status.online
+      ? status.state === 'starting'
+        ? 'Wait for the local node to start before mining.'
+        : 'Start the local node before mining.'
+      : !isSynced
+        ? `Wait for the local node to sync (${height.toLocaleString()} of ${targetHeight.toLocaleString()} blocks).`
+        : '';
   const toggleMining = async () => {
     setBusy(true);
     setError('');
@@ -55,7 +67,7 @@ export default function DesktopMiningPanel({ active, walletAddress }) {
         <header>
           <div className="flex items-center gap-2 text-amber-300"><Pickaxe className="h-5 w-5" /><span className="text-xs font-bold uppercase tracking-[0.2em]">RandomX · Numista Mainnet</span></div>
           <h1 className="mt-2 text-3xl font-black text-white">Solo mining</h1>
-          <p className="mt-1 text-sm text-slate-400">Mining is controlled by the background node and continues when you change tabs.</p>
+          <p className="mt-1 text-sm text-slate-400">Mining uses the local node and continues when you switch tabs. Start and sync the node first.</p>
         </header>
 
         {error && <p role="alert" className="rounded-lg border border-rose-900 bg-rose-950/50 p-3 text-sm text-rose-200">{error}</p>}
@@ -85,9 +97,10 @@ export default function DesktopMiningPanel({ active, walletAddress }) {
             <span className="block text-xs font-normal text-slate-500">Maximum {MAX_THREADS} threads detected. More threads increase CPU load and heat.</span>
           </label>
 
-          <button type="button" disabled={busy || (!isMining && (!status?.online || !validAddress))} onClick={toggleMining} className={`w-full rounded-lg px-4 py-3 font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${isMining ? 'bg-rose-700 text-white hover:bg-rose-600' : 'bg-amber-400 text-slate-950 hover:bg-amber-300'}`}>
+          <button type="button" disabled={busy || (!isMining && (!isSynced || !validAddress))} onClick={toggleMining} className={`w-full rounded-lg px-4 py-3 font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${isMining ? 'bg-rose-700 text-white hover:bg-rose-600' : 'bg-amber-400 text-slate-950 hover:bg-amber-300'}`}>
             {busy ? 'Working…' : isMining ? 'Stop Mining' : 'Start RandomX Mining'}
           </button>
+          {!isMining && !isSynced && <p role="status" className="text-sm text-amber-200">{unavailableReason}</p>}
         </section>
       </div>
     </main>

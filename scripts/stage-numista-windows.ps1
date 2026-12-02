@@ -1,0 +1,69 @@
+$ErrorActionPreference = 'Stop'
+
+$releaseBase = 'https://github.com/danielmw3210-sketch/numstacoin/releases/latest/download'
+$archiveName = 'numista-windows-x64.zip'
+$stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) "worldtycoon-numista-$([guid]::NewGuid())"
+$archivePath = Join-Path $stageRoot $archiveName
+$sumsPath = Join-Path $stageRoot 'SHA256SUMS.txt'
+$extractPath = Join-Path $stageRoot 'extracted'
+$outputPath = Join-Path (Get-Location) 'resources/bin/win'
+
+New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
+try {
+  Invoke-WebRequest -Uri "$releaseBase/$archiveName" -OutFile $archivePath -UseBasicParsing
+
+  $hasSums = $false
+  try {
+    Invoke-WebRequest -Uri "$releaseBase/SHA256SUMS.txt" -OutFile $sumsPath -UseBasicParsing
+    $hasSums = $true
+  } catch {
+    $statusCode = $_.Exception.Response.StatusCode.value__
+    if ($statusCode -ne 404) { throw }
+    Write-Host 'SHA256SUMS.txt is not published; continuing without checksum verification.'
+  }
+
+  if ($hasSums) {
+    $checksumLine = Get-Content $sumsPath |
+      Where-Object { $_ -match '^\s*[a-fA-F0-9]{64}\s+\*?.*numista-windows-x64\.zip\s*$' } |
+      Select-Object -First 1
+    if (-not $checksumLine -or $checksumLine -notmatch '^\s*([a-fA-F0-9]{64})\s+\*?(.*?)\s*$') {
+      throw "SHA256SUMS.txt does not contain a checksum for $archiveName."
+    }
+
+    $expectedHash = $Matches[1].ToUpperInvariant()
+    $actualHash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($actualHash -ne $expectedHash) {
+      throw "SHA-256 verification failed for $archiveName."
+    }
+    Write-Host "Verified SHA-256 for $archiveName."
+  }
+
+  Expand-Archive -Path $archivePath -DestinationPath $extractPath
+  $requiredExecutables = @(
+    'monerod.exe',
+    'monero-wallet-cli.exe',
+    'monero-wallet-rpc.exe'
+  )
+  New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
+
+  foreach ($name in $requiredExecutables) {
+    $binary = Get-ChildItem -Path $extractPath -Filter $name -File -Recurse | Select-Object -First 1
+    if (-not $binary) { throw "Release archive does not contain $name." }
+    Copy-Item -Path $binary.FullName -Destination (Join-Path $outputPath $name) -Force
+  }
+
+  $dlls = @(Get-ChildItem -Path $extractPath -Filter '*.dll' -File -Recurse)
+  if ($dlls.Count -eq 0) { throw 'Release archive does not contain any runtime DLLs.' }
+  $releaseDllHashes = @{}
+  foreach ($dll in $dlls) {
+    $destination = Join-Path $outputPath $dll.Name
+    $releaseHash = (Get-FileHash -Path $dll.FullName -Algorithm SHA256).Hash
+    if ($releaseDllHashes.ContainsKey($dll.Name) -and $releaseDllHashes[$dll.Name] -ne $releaseHash) {
+      throw "Conflicting runtime DLL names in release archive: $($dll.Name)."
+    }
+    $releaseDllHashes[$dll.Name] = $releaseHash
+    Copy-Item -Path $dll.FullName -Destination $destination -Force
+  }
+} finally {
+  Remove-Item -Path $stageRoot -Recurse -Force
+}

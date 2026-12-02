@@ -32,7 +32,11 @@ export default function DesktopWorkspaceNav({ activeTab, onSelect }) {
 
   const height = status?.online
     ? `#${Number(status.height).toLocaleString()}`
-    : 'Node offline';
+    : status?.state === 'starting'
+      ? 'Node starting'
+      : status?.state === 'error'
+        ? 'Node error'
+        : 'Node stopped';
   const hashrate = status?.isMining ? `${Number(status.hashrate || 0).toLocaleString()} H/s` : '0 H/s';
 
   return (
@@ -70,7 +74,7 @@ export default function DesktopWorkspaceNav({ activeTab, onSelect }) {
           aria-label="Local node status"
           className="order-2 flex items-center gap-2 rounded-full border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[10px] text-slate-300 md:order-3"
         >
-          <span className={`h-2 w-2 rounded-full ${status?.online ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+          <span className={`h-2 w-2 rounded-full ${status?.online ? 'bg-emerald-400' : status?.state === 'starting' ? 'bg-amber-400' : 'bg-slate-500'}`} />
           <span>{height}</span>
           <span className="text-slate-600">·</span>
           <span>{status?.peers ?? 0} peers</span>

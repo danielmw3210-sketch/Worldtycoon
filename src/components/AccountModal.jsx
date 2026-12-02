@@ -57,7 +57,7 @@ export default function AccountModal() {
         {addressError && <p role="alert" className="rounded-lg border border-amber-900 bg-amber-950/40 p-3 text-xs text-amber-200">{addressError}</p>}
         <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-4">
           <div>
-            <div className="text-xs font-bold text-cyan-300">Game Deposit Address (u...)</div>
+            <div className="text-xs font-bold text-cyan-300">Game Deposit Address (U...)</div>
             <p className="mb-2 mt-1 text-[11px] text-slate-400">Use this server-managed subaddress to deposit NUM into the game. It is not for solo-mining rewards.</p>
             <code className="block break-all font-mono text-[11px] text-slate-200">{depositAddress || 'Loading…'}</code>
           </div>

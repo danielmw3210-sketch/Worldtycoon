@@ -97,7 +97,7 @@ export default function DesktopMiningPanel({ active, walletAddress, onOpenWallet
           {!walletAddress && <p className="text-xs text-slate-500">Open a local wallet in the Wallet tab first to use its receive address.</p>}
           {!walletAddress && onOpenWallet && <button type="button" onClick={onOpenWallet} className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white">Create & Link Mining Wallet (S...)</button>}
           {isDepositAddress
-            ? <p role="alert" className="text-sm text-amber-200">Game deposit addresses start with u and cannot receive solo-mining rewards. Use your S... local primary wallet address.</p>
+            ? <p role="alert" className="text-sm text-amber-200">Game deposit addresses start with U and cannot receive solo-mining rewards. Use your S... local primary wallet address.</p>
             : address.trim() && !validAddress
               ? <p role="alert" className="text-sm text-amber-200">Enter a valid Numista solo-mining primary address starting with S.</p>
               : null}

@@ -361,7 +361,7 @@ const locked = wallet?.lockedBalance ?? 0;
                   )}
                 </div>
                 <div className="game-modal-card p-4 rounded-xl">
-                  <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-mono">In-Game Deposit Balance (u...)</div>
+                  <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-mono">In-Game Deposit Balance (U...)</div>
                   {portfolio?.nativeNum?.available ? (
                     <>
                       <div className="mt-1 text-lg font-black font-mono text-white">{portfolio.nativeNum.num} NUM</div>
@@ -459,7 +459,7 @@ const locked = wallet?.lockedBalance ?? 0;
               <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3">
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-slate-300 font-mono">
-                    Game Deposit Address (u...) · receive native NUM
+                    Game Deposit Address (U...) · receive native NUM
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
                     This account-specific Numista address receives native coin through the blockchain. Confirmed deposits are converted to in-game NUM automatically (0.05 NUM fee + gas). In-game NUM asset transfers still use your username.

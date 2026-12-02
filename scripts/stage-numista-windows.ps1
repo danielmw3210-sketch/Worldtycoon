@@ -27,7 +27,7 @@ try {
   }
 
   $expectedHash = $checksumMatch.Groups['hash'].Value.ToUpperInvariant()
-  $actualHash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToUpperInvariant()
+  $actualHash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($archivePath))).Replace('-', '').ToUpperInvariant()
   if ($actualHash -ne $expectedHash) {
     throw "SHA-256 verification failed for $archiveName."
   }
@@ -52,7 +52,7 @@ try {
   $releaseDllHashes = @{}
   foreach ($dll in $dlls) {
     $destination = Join-Path $outputPath $dll.Name
-    $releaseHash = (Get-FileHash -Path $dll.FullName -Algorithm SHA256).Hash
+    $releaseHash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($dll.FullName))).Replace('-', '')
     if ($releaseDllHashes.ContainsKey($dll.Name) -and $releaseDllHashes[$dll.Name] -ne $releaseHash) {
       throw "Conflicting runtime DLL names in release archive: $($dll.Name)."
     }

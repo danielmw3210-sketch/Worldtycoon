@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Management
+Import-Module Microsoft.PowerShell.Utility
 
 $releaseBase = 'https://github.com/danielmw3210-sketch/numstacoin/releases/latest/download'
 $archiveName = 'numista-windows-x64.zip'
@@ -33,7 +35,9 @@ try {
   }
   Write-Host "Verified SHA-256 for $archiveName."
 
-  Expand-Archive -Path $archivePath -DestinationPath $extractPath
+  if (Test-Path $extractPath) { Remove-Item -Recurse -Force $extractPath }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $extractPath)
   $requiredExecutables = @(
     'monerod.exe',
     'monero-wallet-cli.exe',

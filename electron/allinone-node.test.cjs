@@ -14,6 +14,10 @@ function response(result) {
   return { ok: true, json: async () => ({ result }) };
 }
 
+function restResponse(body) {
+  return { ok: true, json: async () => body };
+}
+
 function tempDirectory() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'worldtycoon-allinone-'));
 }
@@ -71,9 +75,12 @@ test('node starts with persistent chain data and binds its RPC to loopback', asy
     assert.deepEqual(calls[0][1], [
       '--non-interactive',
       '--data-dir', node.chainDir,
+      '--add-priority-node=79.72.95.24:48080',
+      '--numista-mainnet',
       '--rpc-bind-ip=127.0.0.1',
       '--rpc-bind-port=48081'
     ]);
+    assert.equal(calls[0][1].includes('--restricted-rpc'), false);
     assert.equal(calls[0][2].cwd, node.chainDir);
 
     assert.deepEqual(await node.stop(), { stopped: true });
@@ -88,7 +95,7 @@ test('node starts with persistent chain data and binds its RPC to loopback', asy
   }
 });
 
-test('status reports node height and peers, and mining uses bounded RPC parameters', async () => {
+test('status reports node and REST mining state, and mining uses bounded REST parameters', async () => {
   const root = tempDirectory();
   const requests = [];
   try {
@@ -96,10 +103,10 @@ test('status reports node height and peers, and mining uses bounded RPC paramete
       userDataPath: path.join(root, 'user-data'),
       platform: 'win32',
       startupTimeoutMs: 1000,
-      fetchImpl: async (_url, options) => {
-        const request = JSON.parse(options.body);
-        requests.push(request);
-        if (request.method === 'get_info') {
+      fetchImpl: async (url, options) => {
+        const body = JSON.parse(options.body);
+        requests.push({ url, method: options.method, body });
+        if (url.endsWith('/json_rpc') && body.method === 'get_info') {
           return response({
             height: 44,
             target_height: 50,
@@ -109,9 +116,13 @@ test('status reports node height and peers, and mining uses bounded RPC paramete
             outgoing_connections_count: 3
           });
         }
-        if (request.method === 'mining_status') return response({ active: true, speed: 45 });
-        if (request.method === 'start_mining') return response({ status: 'OK' });
-        return response({ status: 'OK' });
+        if (url.endsWith('/mining_status')) {
+          return restResponse({ active: true, speed: 45, threads_count: 3 });
+        }
+        if (url.endsWith('/start_mining') || url.endsWith('/stop_mining')) {
+          return restResponse({ status: 'OK' });
+        }
+        throw new Error(`Unexpected daemon request: ${url}`);
       }
     });
     node.nodeProcess = new EventEmitter();
@@ -129,24 +140,35 @@ test('status reports node height and peers, and mining uses bounded RPC paramete
       peers: 5,
       networkHashrate: 10,
       hashrate: 45,
+      miningThreads: 3,
       blocksFound: 1,
       isMining: true,
       miningError: null
     });
     assert.equal(logs.length, 1);
     assert.match(logs[0], /\[stdout\] Found block at height 45/);
+    assert.deepEqual(requests[1], {
+      url: 'http://127.0.0.1:48081/mining_status',
+      method: 'POST',
+      body: {}
+    });
 
     await node.startMining(rewardAddress, 3);
     assert.deepEqual(requests.at(-1), {
-      jsonrpc: '2.0',
-      id: 'worldtycoon',
-      method: 'start_mining',
-      params: {
+      url: 'http://127.0.0.1:48081/start_mining',
+      method: 'POST',
+      body: {
         miner_address: rewardAddress,
         threads_count: 3,
         do_background_mining: false,
-        ignore_battery: false
+        ignore_battery: true
       }
+    });
+    await node.stopMining();
+    assert.deepEqual(requests.at(-1), {
+      url: 'http://127.0.0.1:48081/stop_mining',
+      method: 'POST',
+      body: {}
     });
     await assert.rejects(node.startMining('not-an-address', 2), /valid Numista mainnet address/);
   } finally {
@@ -154,13 +176,13 @@ test('status reports node height and peers, and mining uses bounded RPC paramete
   }
 });
 
-test('mining RPC failures are surfaced instead of reported as successful', async () => {
+test('mining REST failures are surfaced instead of reported as successful', async () => {
   const root = tempDirectory();
   try {
     const node = new LocalNodeController({
       userDataPath: path.join(root, 'user-data'),
       platform: 'win32',
-      fetchImpl: async () => response({ status: 'Failed, wrong address' })
+      fetchImpl: async () => restResponse({ status: 'Failed, wrong address' })
     });
 
     await assert.rejects(node.startMining(rewardAddress, 1), /Failed, wrong address/);

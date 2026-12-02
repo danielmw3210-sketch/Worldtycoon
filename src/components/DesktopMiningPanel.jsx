@@ -64,6 +64,7 @@ export default function DesktopMiningPanel({ active, walletAddress }) {
         <section className="grid gap-3 sm:grid-cols-3">
           <div className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"><div className="text-xs uppercase tracking-widest text-slate-500">Miner status</div><div className={`mt-2 text-xl font-bold ${isMining ? 'text-emerald-300' : 'text-slate-300'}`}>{isMining ? 'Mining' : 'Stopped'}</div></div>
           <div className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"><div className="text-xs uppercase tracking-widest text-slate-500">Hash rate</div><div className="mt-2 font-mono text-xl font-bold text-amber-300">{Number(status?.hashrate || 0).toLocaleString()} H/s</div></div>
+          <div className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"><div className="text-xs uppercase tracking-widest text-slate-500">Active threads</div><div className="mt-2 font-mono text-xl font-bold text-white">{Number(status?.miningThreads || 0)}</div></div>
           <div className="rounded-xl border border-slate-700 bg-slate-900/70 p-4"><div className="text-xs uppercase tracking-widest text-slate-500">Blocks found</div><div className="mt-2 font-mono text-xl font-bold text-white">{Number(status?.blocksFound || 0).toLocaleString()}</div></div>
         </section>
 

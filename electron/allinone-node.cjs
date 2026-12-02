@@ -8,6 +8,7 @@ const RPC_URL = 'http://127.0.0.1:48081';
 const ADDRESS_RE = /^S[1-9A-HJ-NP-Za-km-z]{49,119}$/;
 const WALLET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
 const MAX_WALLET_CLI_OUTPUT = 128 * 1024;
+const DEFAULT_SEED_PEER = '79.72.95.24:48080';
 
 function assertAddress(address) {
   if (typeof address !== 'string' || !ADDRESS_RE.test(address)) {
@@ -118,6 +119,29 @@ class LocalNodeController {
     return body.result;
   }
 
+  async _daemonPost(endpoint, body = {}, timeoutMs = 8000) {
+    const response = await this.fetchImpl(`${RPC_URL}/${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!response.ok) {
+      throw new Error(`Local Numista ${endpoint} endpoint returned HTTP ${response.status}.`);
+    }
+
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error(`Local Numista ${endpoint} endpoint returned invalid JSON.`);
+    }
+    if (result?.error) {
+      throw new Error(result.error.message || `Local Numista ${endpoint} request failed.`);
+    }
+    return result;
+  }
+
   async start() {
     if (this.platform !== 'win32') {
       throw new Error('The All-in-One node build is currently supported on Windows only.');
@@ -137,6 +161,8 @@ class LocalNodeController {
     this.nodeProcess = this.spawnProcess(daemonPath, [
       '--non-interactive',
       '--data-dir', this.chainDir,
+      `--add-priority-node=${DEFAULT_SEED_PEER}`,
+      '--numista-mainnet',
       '--rpc-bind-ip=127.0.0.1',
       '--rpc-bind-port=48081'
     ], {
@@ -219,6 +245,7 @@ class LocalNodeController {
         peers: 0,
         networkHashrate: 0,
         hashrate: 0,
+        miningThreads: 0,
         blocksFound: this.blocksFound,
         isMining: false,
         logs: this.logs.slice(-200)
@@ -239,6 +266,7 @@ class LocalNodeController {
         peers: 0,
         networkHashrate: 0,
         hashrate: 0,
+        miningThreads: 0,
         blocksFound: this.blocksFound,
         isMining: false,
         logs: this.logs.slice(-200)
@@ -247,10 +275,11 @@ class LocalNodeController {
     let miningStatus = null;
     let miningError = null;
     try {
-      miningStatus = await this._rpc('mining_status');
+      miningStatus = await this._daemonPost('mining_status');
     } catch (error) {
       miningError = error.message;
     }
+    const miningResult = miningStatus?.result || miningStatus;
     const incomingPeers = Number(info.incoming_connections_count) || 0;
     const outgoingPeers = Number(info.outgoing_connections_count) || 0;
     const targetSeconds = Number(info.target) || 120;
@@ -262,9 +291,10 @@ class LocalNodeController {
       outgoingPeers,
       peers: incomingPeers + outgoingPeers,
       networkHashrate: Math.round((Number(info.difficulty) || 0) / targetSeconds),
-      hashrate: Number(miningStatus?.speed) || 0,
+      hashrate: Number(miningResult?.speed) || 0,
       blocksFound: this.blocksFound,
-      isMining: Boolean(miningStatus?.active),
+      miningThreads: Number(miningResult?.threads_count) || 0,
+      isMining: Boolean(miningResult?.active),
       miningError,
       logs: this.logs.slice(-200)
     };
@@ -278,11 +308,11 @@ class LocalNodeController {
   async startMining(address, threads) {
     assertAddress(address);
     assertThreads(threads, this.maxThreads);
-    const result = await this._rpc('start_mining', {
+    const result = await this._daemonPost('start_mining', {
       miner_address: address,
-      threads_count: threads,
+      threads_count: Number(threads),
       do_background_mining: false,
-      ignore_battery: false
+      ignore_battery: true
     });
     if (result?.status !== 'OK') {
       throw new Error(result?.status || 'Local daemon did not confirm mining startup.');
@@ -291,7 +321,7 @@ class LocalNodeController {
   }
 
   async stopMining() {
-    const result = await this._rpc('stop_mining');
+    const result = await this._daemonPost('stop_mining', {});
     if (result?.status !== 'OK' && result?.status !== 'Mining never started') {
       throw new Error(result?.status || 'Local daemon did not confirm mining shutdown.');
     }

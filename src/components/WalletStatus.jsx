@@ -11,7 +11,7 @@ import {
   Clock
 } from 'lucide-react';
 
-export default function WalletStatus() {
+export default function WalletStatus({ onDepositMinedNum }) {
   const { wallet, network, user, setActiveModal, refreshWallet, addToast } = useGame();
 
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'send'
@@ -26,6 +26,10 @@ export default function WalletStatus() {
   const [copiedAddress, setCopiedAddress] = useState(false);
   const [portfolio, setPortfolio] = useState(null);
   const [portfolioError, setPortfolioError] = useState('');
+  const [miningAddress, setMiningAddress] = useState('');
+  const [linkedMiningWallet, setLinkedMiningWallet] = useState(null);
+  const [linkedMiningWalletError, setLinkedMiningWalletError] = useState('');
+  const [miningWalletLoading, setMiningWalletLoading] = useState(true);
 
   useEffect(() => {
     if (!user?.username) return;
@@ -50,6 +54,55 @@ export default function WalletStatus() {
     };
     refreshPortfolio();
     const interval = setInterval(refreshPortfolio, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [user?.username, user?.token]);
+
+  useEffect(() => {
+    if (!user?.username) return;
+    let cancelled = false;
+    const refreshMiningWallet = async () => {
+      try {
+        const response = await fetch('/api/account/mining-address', {
+          headers: { Authorization: `Bearer ${user?.token || ''}` }
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Unable to load linked mining wallet');
+        const address = data.miningAddress || '';
+        let status = null;
+        let statusError = '';
+        if (address && window.numistaDesktop?.getOpenLocalWalletStatus) {
+          try {
+            status = await window.numistaDesktop.getOpenLocalWalletStatus();
+          } catch (error) {
+            statusError = error.message || 'Linked mining wallet balance unavailable';
+          }
+        }
+        if (!cancelled) {
+          setMiningAddress(address);
+          setLinkedMiningWallet(status?.address === address ? status : null);
+          setLinkedMiningWalletError(!address
+            ? ''
+            : !window.numistaDesktop
+              ? 'Open the linked wallet in the All-in-One desktop app to view its live balance.'
+              : statusError || (status
+                ? 'The open local wallet does not match your linked mining address.'
+                : 'Open the linked wallet in the Wallet tab to view its live balance.'));
+          setMiningWalletLoading(false);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setMiningAddress('');
+          setLinkedMiningWallet(null);
+          setLinkedMiningWalletError(error.message || 'Linked mining wallet unavailable');
+          setMiningWalletLoading(false);
+        }
+      }
+    };
+    refreshMiningWallet();
+    const interval = setInterval(refreshMiningWallet, 15000);
     return () => {
       cancelled = true;
       clearInterval(interval);
@@ -298,7 +351,7 @@ const locked = wallet?.lockedBalance ?? 0;
                   )}
                 </div>
                 <div className="game-modal-card p-4 rounded-xl">
-                  <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-mono">Native NUM coin</div>
+                  <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-mono">In-Game Deposit Balance (u...)</div>
                   {portfolio?.nativeNum?.available ? (
                     <>
                       <div className="mt-1 text-lg font-black font-mono text-white">{portfolio.nativeNum.num} NUM</div>
@@ -315,6 +368,55 @@ const locked = wallet?.lockedBalance ?? 0;
                     </div>
                   )}
                 </div>
+              </div>
+              <div className="game-modal-card space-y-3 rounded-xl p-4">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-amber-300 font-mono">Linked Mining Wallet (S...)</div>
+                  {miningAddress ? (
+                    <>
+                      <code className="mt-2 block break-all font-mono text-[10px] text-slate-400">{miningAddress}</code>
+                      {linkedMiningWallet ? (
+                        <>
+                          <div className="mt-3 grid grid-cols-2 gap-3">
+                            <div>
+                              <div className="text-[10px] text-slate-500">Total balance</div>
+                              <div className="mt-1 font-mono text-sm font-bold text-white">{Number(linkedMiningWallet.balance).toFixed(4)} NUM</div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-500">Unlocked balance</div>
+                              <div className="mt-1 font-mono text-sm font-bold text-emerald-300">{Number(linkedMiningWallet.unlockedBalance).toFixed(4)} NUM</div>
+                            </div>
+                          </div>
+                          {(linkedMiningWallet.balance > linkedMiningWallet.unlockedBalance ||
+                            linkedMiningWallet.blocks_to_unlock > 0) && (
+                            <div className="mt-2 flex items-center gap-1 text-[10px] text-amber-300">
+                              <Clock className="h-3 w-3" />
+                              {Math.max(0, linkedMiningWallet.balance - linkedMiningWallet.unlockedBalance).toFixed(4)} NUM pending
+                              {linkedMiningWallet.blocks_to_unlock > 0 && ` · ${linkedMiningWallet.blocks_to_unlock} blocks until unlock`}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="mt-2 text-xs text-slate-400">
+                          {miningWalletLoading ? 'Loading linked wallet balance…' : linkedMiningWalletError}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="mt-2 text-xs text-slate-400">
+                      {miningWalletLoading ? 'Loading linked mining address…' : 'No solo-mining wallet is linked to this account.'}
+                    </div>
+                  )}
+                </div>
+                {window.numistaDesktop && receiveInfo?.address && miningAddress && (
+                  <button
+                    type="button"
+                    onClick={() => onDepositMinedNum?.(receiveInfo.address)}
+                    className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-600"
+                  >
+                    Deposit Mined NUM to Game
+                  </button>
+                )}
               </div>
               <div className="text-[10px] text-slate-500">
                 Launch reference: £{portfolio?.launchReferenceGbpPerNum || '0.25'} per displayed NUM.

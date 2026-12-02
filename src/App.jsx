@@ -35,6 +35,8 @@ export default function App() {
   const hasDesktopNode = typeof window !== 'undefined' && Boolean(window.numistaDesktop);
   const [desktopTab, setDesktopTab] = React.useState('game');
   const [desktopWalletAddress, setDesktopWalletAddress] = React.useState('');
+  const [depositRequest, setDepositRequest] = React.useState(null);
+  const depositRequestId = React.useRef(0);
 
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -46,6 +48,13 @@ export default function App() {
     const frame = requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     return () => cancelAnimationFrame(frame);
   }, [hasDesktopNode, desktopTab]);
+
+  const openWalletDeposit = address => {
+    depositRequestId.current += 1;
+    setDepositRequest({ address, id: depositRequestId.current });
+    setDesktopTab('wallet');
+    setActiveModal(null);
+  };
 
   if (loading) {
     return (
@@ -82,7 +91,7 @@ export default function App() {
         {activeModal === 'stock' && <StockBrokerModal />}
         {activeModal === 'miner' && <BrowserMinerModal />}
         {activeModal === 'buy_crypto' && <BuyCryptoModal />}
-        {activeModal === 'wallet_details' && <WalletStatus />}
+        {activeModal === 'wallet_details' && <WalletStatus onDepositMinedNum={openWalletDeposit} />}
         {activeModal === 'sync_settings' && <BlockchainSyncModal />}
         {activeModal === 'explorer' && <BlockExplorerModal />}
         {activeModal === 'account' && <AccountModal />}
@@ -102,7 +111,7 @@ export default function App() {
         <>
           <div className={desktopTab === 'node' ? 'block flex-1' : 'hidden'}><DesktopNodeDashboard active={desktopTab === 'node'} /></div>
           <div className={desktopTab === 'mining' ? 'block flex-1' : 'hidden'}><DesktopMiningPanel active={desktopTab === 'mining'} walletAddress={desktopWalletAddress} onOpenWallet={() => setDesktopTab('wallet')} /></div>
-          <div className={desktopTab === 'wallet' ? 'block flex-1' : 'hidden'}><DesktopWalletPanel active={desktopTab === 'wallet'} onAddressChange={setDesktopWalletAddress} user={user} /></div>
+          <div className={desktopTab === 'wallet' ? 'block flex-1' : 'hidden'}><DesktopWalletPanel active={desktopTab === 'wallet'} onAddressChange={setDesktopWalletAddress} user={user} depositRequest={depositRequest} /></div>
           <div className={desktopTab === 'explorer' ? 'block flex-1' : 'hidden'}><DesktopExplorerPanel active={desktopTab === 'explorer'} /></div>
         </>
       )}

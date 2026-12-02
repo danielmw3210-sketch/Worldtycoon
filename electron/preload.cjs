@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('numistaDesktop', Object.freeze({
   openLocalWallet: (name, password) => ipcRenderer.invoke('numista:open-wallet', name, password),
   createLocalWallet: (name, password) => ipcRenderer.invoke('numista:create-wallet', name, password),
   getLocalWalletStatus: (name, password) => ipcRenderer.invoke('numista:get-wallet-status', name, password),
+  getOpenLocalWalletStatus: () => ipcRenderer.invoke('numista:get-open-wallet-status'),
   getWalletSeed: (name, password) => ipcRenderer.invoke('numista:get-recovery-seed', name, password),
   sendLocalCoins: (name, password, address, amount) =>
     ipcRenderer.invoke('numista:send-num', name, password, address, amount)

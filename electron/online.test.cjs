@@ -172,6 +172,7 @@ test('solo-mining accepts S primary addresses and rejects u deposit subaddresses
 test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops its process', async () => {
   const handlers = {};
   const expectedAddress = `S${'1'.repeat(94)}`;
+  const expectedSubaddress = `u${'2'.repeat(94)}`;
   const recoveryPhrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual adapt';
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worldtycoon-wallet-rpc-'));
   const walletDir = path.join(root, 'user-data', 'numista-wallets');
@@ -284,6 +285,26 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     assert.equal(status.blocks_to_unlock, 60);
     const sent = await handlers['numista:send-num'](event, 'test-player', 'wallet-password', expectedAddress, 0.125);
     assert.deepEqual({ ...sent }, { submitted: true, txHash: 'a'.repeat(64) });
+    const sentToSubaddress = await handlers['numista:send-num'](
+      event,
+      'test-player',
+      'wallet-password',
+      expectedSubaddress,
+      0.25
+    );
+    assert.deepEqual({ ...sentToSubaddress }, { submitted: true, txHash: 'a'.repeat(64) });
+    for (const invalidAddress of [
+      'not-an-address',
+      `U${'1'.repeat(94)}`,
+      `u${'0'.repeat(94)}`,
+      `u${'1'.repeat(93)}`
+    ]) {
+      await assert.rejects(
+        handlers['numista:send-num'](event, 'test-player', 'wallet-password', invalidAddress, 0.125),
+        /valid Numista mainnet address starting with S or u/
+      );
+    }
+    assert.equal((await handlers['numista:get-open-wallet-status'](event)).address, expectedAddress);
     fs.writeFileSync(path.join(walletDir, 'existing.keys'), 'keys');
     const opened = await handlers['numista:open-wallet'](
       event,
@@ -343,8 +364,9 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
       'open_wallet', 'refresh', 'get_balance', 'get_address'
     ]);
     assert.equal(requests[openIndex].params.filename, 'existing');
-    assert.deepEqual(requests.find(request => request.method === 'transfer').params.destinations, [
-      { address: expectedAddress, amount: 125000000000 }
+    assert.deepEqual(requests.filter(request => request.method === 'transfer').map(request => request.params.destinations), [
+      [{ address: expectedAddress, amount: 125000000000 }],
+      [{ address: expectedSubaddress, amount: 250000000000 }]
     ]);
     const spawned = calls.find(call => call.spawn).spawn;
     assert.equal(spawned[0], binaryPath);

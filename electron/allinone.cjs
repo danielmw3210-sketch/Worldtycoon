@@ -8,6 +8,13 @@ const { worldtycoonServerUrl } = require('../package.json');
 const WALLET_RPC_URL = 'http://127.0.0.1:48084/json_rpc';
 const ATOMIC_UNITS_PER_NUM = 1e12;
 const WALLET_NAME_RE = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,48}$/;
+const TRANSFER_ADDRESS_RE = /^[Su][1-9A-HJ-NP-Za-km-z]{94,105}$/;
+
+function assertTransferAddress(address) {
+  if (typeof address !== 'string' || !TRANSFER_ADDRESS_RE.test(address)) {
+    throw new Error('Enter a valid Numista mainnet address starting with S or u.');
+  }
+}
 
 function normalizeWalletName(walletName) {
   const filename = path.basename(String(walletName || '').trim().replace(/\\/g, '/'))
@@ -238,6 +245,11 @@ class WalletRpcController {
     return this._refreshWalletStatus(name);
   }
 
+  async getOpenWalletStatus() {
+    if (!this.openWalletPath || !this.rpcProcess || this.rpcExit) return null;
+    return this._refreshWalletStatus(path.basename(this.openWalletPath));
+  }
+
   async _refreshWalletStatus(name) {
     await this._rpc('refresh');
     return this._walletStatus(name);
@@ -251,7 +263,7 @@ class WalletRpcController {
 
   async sendNum(name, password, address, amount) {
     assertWalletInput(name, password);
-    assertAddress(address);
+    assertTransferAddress(address);
     const atomicAmount = numToAtomic(amount);
     await this._openWallet(name, password);
     const transfer = await this._rpc('transfer', {
@@ -343,6 +355,7 @@ if (!SINGLE_INSTANCE_LOCK) {
   handle('numista:open-wallet', (name, password) => walletRpc.openWallet(name, password));
   handle('numista:create-wallet', (name, password) => walletRpc.createWallet(name, password));
   handle('numista:get-wallet-status', (name, password) => walletRpc.getWalletStatus(name, password));
+  handle('numista:get-open-wallet-status', () => walletRpc.getOpenWalletStatus());
   handle('numista:get-recovery-seed', (name, password) => walletRpc.getWalletSeed(name, password));
   handle('numista:get-wallet-seed', (name, password) => walletRpc.getWalletSeed(name, password));
   handle('numista:send-num', (name, password, address, amount) =>

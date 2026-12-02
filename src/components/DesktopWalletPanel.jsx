@@ -5,7 +5,7 @@ function formatNum(value) {
   return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 12 });
 }
 
-export default function DesktopWalletPanel({ active, onAddressChange, user }) {
+export default function DesktopWalletPanel({ active, onAddressChange, user, depositRequest }) {
   const [wallets, setWallets] = React.useState([]);
   const [name, setName] = React.useState('');
   const [password, setPassword] = React.useState('');
@@ -17,6 +17,7 @@ export default function DesktopWalletPanel({ active, onAddressChange, user }) {
   const [busy, setBusy] = React.useState('');
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
+  const validSendAddress = /^[Su][1-9A-HJ-NP-Za-km-z]{94,105}$/.test(sendAddress.trim());
 
   const loadWallets = React.useCallback(async () => {
     try {
@@ -30,6 +31,15 @@ export default function DesktopWalletPanel({ active, onAddressChange, user }) {
   React.useEffect(() => {
     setName(user?.username || 'default-wallet');
   }, [user?.username]);
+
+  React.useEffect(() => {
+    if (!depositRequest?.address) return;
+    setSendAddress(depositRequest.address);
+    setSendAmount('');
+    setReviewSend(false);
+    setNotice('Game deposit address filled in. Enter the amount to send.');
+    setError('');
+  }, [depositRequest?.id]);
 
   const refreshWallet = React.useCallback(async () => {
     if (!wallet?.name || !password) return;
@@ -262,12 +272,13 @@ export default function DesktopWalletPanel({ active, onAddressChange, user }) {
             <h2 className="flex items-center gap-2 font-bold text-white"><Send className="h-4 w-4 text-amber-300" /> Send NUM</h2>
             <p className="text-xs text-slate-400">Transfers are irreversible once broadcast. Review the destination and amount carefully.</p>
             <div className="grid gap-3 md:grid-cols-[1fr_220px_auto]">
-              <input value={sendAddress} onChange={event => { setSendAddress(event.target.value); setReviewSend(false); }} maxLength={120} autoComplete="off" spellCheck="false" placeholder="Recipient S... address" className="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2.5 font-mono text-xs text-white outline-none focus:border-amber-400" />
+              <input value={sendAddress} onChange={event => { setSendAddress(event.target.value); setReviewSend(false); }} maxLength={106} autoComplete="off" spellCheck="false" placeholder="Recipient S... or u... address" className="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2.5 font-mono text-xs text-white outline-none focus:border-amber-400" />
               <input type="number" min="0" step="0.000000000001" value={sendAmount} onChange={event => { setSendAmount(event.target.value); setReviewSend(false); }} placeholder="Amount in NUM" className="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2.5 font-mono text-sm text-white outline-none focus:border-amber-400" />
               {!reviewSend
-                ? <button type="button" disabled={!sendAddress.trim() || !(Number(sendAmount) > 0) || Boolean(busy)} onClick={() => setReviewSend(true)} className="rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 disabled:opacity-40">Review transfer</button>
+                ? <button type="button" disabled={!validSendAddress || !(Number(sendAmount) > 0) || Boolean(busy)} onClick={() => setReviewSend(true)} className="rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 disabled:opacity-40">Review transfer</button>
                 : <button type="button" disabled={Boolean(busy)} onClick={sendCoins} className="rounded-lg bg-rose-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-40">{busy === 'send' ? 'Sending…' : 'Confirm & send'}</button>}
             </div>
+            {sendAddress.trim() && !validSendAddress && <p role="alert" className="text-xs text-amber-300">Enter a 95–106 character Numista mainnet address starting with S or u.</p>}
             {reviewSend && <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-800 bg-rose-950/40 p-3 text-sm text-rose-100"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />Send {sendAmount} NUM to <span className="break-all font-mono">{sendAddress.trim()}</span>? This cannot be undone.</p>}
           </section>
         )}

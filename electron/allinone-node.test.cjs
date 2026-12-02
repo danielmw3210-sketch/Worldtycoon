@@ -477,7 +477,8 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
   assert.deepEqual(Object.keys(exposed.api), [
     'getApiBaseUrl', 'getNodeStatus', 'startNode', 'stopNode', 'restartNode',
     'startMining', 'stopMining', 'listWallets', 'openLocalWallet',
-    'createLocalWallet', 'getLocalWalletStatus', 'getWalletSeed', 'sendLocalCoins'
+    'createLocalWallet', 'getLocalWalletStatus', 'getOpenLocalWalletStatus',
+    'getWalletSeed', 'sendLocalCoins'
   ]);
   await exposed.api.getApiBaseUrl();
   await exposed.api.getNodeStatus();
@@ -490,6 +491,7 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
   await exposed.api.openLocalWallet('wallet', 'password');
   await exposed.api.createLocalWallet('wallet', 'password');
   await exposed.api.getLocalWalletStatus('wallet', 'password');
+  await exposed.api.getOpenLocalWalletStatus();
   await exposed.api.getWalletSeed('wallet', 'password');
   await exposed.api.sendLocalCoins('wallet', 'password', rewardAddress, 1);
   assert.deepEqual(calls, [
@@ -504,6 +506,7 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
     ['numista:open-wallet', 'wallet', 'password'],
     ['numista:create-wallet', 'wallet', 'password'],
     ['numista:get-wallet-status', 'wallet', 'password'],
+    ['numista:get-open-wallet-status'],
     ['numista:get-recovery-seed', 'wallet', 'password'],
     ['numista:send-num', 'wallet', 'password', rewardAddress, 1]
   ]);

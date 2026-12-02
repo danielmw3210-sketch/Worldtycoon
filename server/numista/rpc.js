@@ -1063,7 +1063,16 @@ class NumistaRpcBridge {
   }
 
   async getAlternateChains() { return this._daemonJsonRpc('get_alternate_chains'); }
-  async getMinerData() { return this._daemonJsonRpc('get_miner_data'); }
+  async getMinerData() {
+    try {
+      return await this._daemonJsonRpc('get_miner_data');
+    } catch (error) {
+      if (/Daemon HTTP 404|method not found|unknown method|-32601/i.test(error.message || '')) {
+        return null;
+      }
+      throw error;
+    }
+  }
 
   async getMiningStatus() {
     try { return await this._daemonRaw('mining_status'); }

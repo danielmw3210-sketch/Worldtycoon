@@ -12,8 +12,17 @@
 import { numistaRpc } from '../numista/rpc.js';
 import { CONFIG } from '../config.js';
 
-const count = Number(process.argv[2]) || 10;
-const amountPerOutput = Number(process.argv[3]) || 25;
+const count = process.argv[2] === undefined ? 10 : Number(process.argv[2]);
+const amountPerOutput = process.argv[3] === undefined ? 25 : Number(process.argv[3]);
+
+if (!Number.isSafeInteger(count) || count < 1 || count > 100) {
+  console.error('ERROR: count must be an integer between 1 and 100.');
+  process.exit(1);
+}
+if (!Number.isFinite(amountPerOutput) || amountPerOutput <= 0) {
+  console.error('ERROR: amountPerOutput must be a positive number.');
+  process.exit(1);
+}
 
 console.log('=== Numista Treasury UTXO Splitter ===');
 console.log(`Target: create ${count} UTXOs of ${amountPerOutput} NUM each`);

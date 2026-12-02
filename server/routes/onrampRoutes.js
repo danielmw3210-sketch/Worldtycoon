@@ -69,12 +69,16 @@ app.post('/api/onramp/complete', (req, res) => {
 });
 
 app.get('/api/onramp/orders/:sessionId', async (req, res) => {
-  const username = requireSessionUser(req, res);
-  if (!username) return;
-  const order = stripeOnramp.getOrderBySession(req.params.sessionId);
-  if (!order || order.username !== username) return res.status(404).json({ error: 'Payment order not found' });
-  await stripeOnramp.reconcile({ gameStore, numistaRpc, mintQueue });
-  res.json({ order: stripeOnramp.publicOrder(order) });
+  try {
+    const username = requireSessionUser(req, res);
+    if (!username) return;
+    const order = stripeOnramp.getOrderBySession(req.params.sessionId);
+    if (!order || order.username !== username) return res.status(404).json({ error: 'Payment order not found' });
+    await stripeOnramp.reconcile({ gameStore, numistaRpc, mintQueue });
+    res.json({ order: stripeOnramp.publicOrder(order) });
+  } catch (err) {
+    res.status(503).json({ error: `Payment order status unavailable: ${err.message}` });
+  }
 });
 
 const onrampReconcileTimer = setInterval(() => {

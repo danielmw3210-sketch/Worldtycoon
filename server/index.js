@@ -13,6 +13,7 @@ import { chainAdapter } from './numista/chainAdapter.js';
 import { mintQueue } from './numista/mintQueue.js';
 import { chainLedger } from './data/chainLedger.js';
 import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE, toUnits } from './data/deedRegistry.js';
+import { installAsyncRouteErrorHandling } from './asyncRouteErrors.js';
 
 import { registerAuthRoutes } from './routes/authRoutes.js';
 import { registerAccountPlotRoutes } from './routes/accountPlotRoutes.js';
@@ -32,6 +33,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+installAsyncRouteErrorHandling(app);
 
 app.use(cors());
 
@@ -238,6 +240,23 @@ registerNetworkRoutes(app, { requireAdmin });
 registerWalletRoutes(app, { requireSessionUser, requireUser, getOrCreateReceiveAddress, walletView, atomicUnitsToDecimal, assetUnitsToNum });
 
 registerOverviewRoutes(app, { requireAdmin, atomicUnitsToDecimal });
+
+app.use('/api', (err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = Number(err.status || err.statusCode);
+  const isClientError = Number.isInteger(status) && status >= 400 && status < 500;
+  const message = err.type === 'entity.parse.failed'
+    ? 'Request body must be valid JSON'
+    : isClientError
+      ? err.message
+      : 'Internal API error';
+  if (!isClientError) console.error('[api] Unhandled request error:', err);
+  res.status(isClientError ? status : 500).json({ error: message });
+});
+
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: 'API route not found' });
+});
 
 // Serve frontend static files from dist
 const distPath = path.resolve(__dirname, '../dist');

@@ -2,35 +2,30 @@ $ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Management
 Import-Module Microsoft.PowerShell.Utility
 
-$releaseBase = 'https://github.com/danielmw3210-sketch/numstacoin/releases/latest/download'
+$releaseTag = if ($env:NUMISTA_RELEASE_TAG) { $env:NUMISTA_RELEASE_TAG } else { 'v1.0.0-mainnet' }
+$expectedHash = if ($env:NUMISTA_RELEASE_SHA256) {
+  $env:NUMISTA_RELEASE_SHA256
+} else {
+  '3be13e46d536939be7e15abcfe4c675ccfe88307b5082f8cf8db1298d1c35da1'
+}
+if ($releaseTag -notmatch '^[A-Za-z0-9._-]+$') {
+  throw 'NUMISTA_RELEASE_TAG must be a simple release tag.'
+}
+if ($expectedHash -notmatch '^[A-Fa-f0-9]{64}$') {
+  throw 'NUMISTA_RELEASE_SHA256 must contain exactly 64 hexadecimal characters.'
+}
+$releaseBase = "https://github.com/danielmw3210-sketch/numstacoin/releases/download/$releaseTag"
 $archiveName = 'numista-windows-x64.zip'
 $stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) "worldtycoon-numista-$([guid]::NewGuid())"
 $archivePath = Join-Path $stageRoot $archiveName
-$sumsPath = Join-Path $stageRoot 'SHA256SUMS.txt'
 $extractPath = Join-Path $stageRoot 'extracted'
 $outputPath = Join-Path (Get-Location) 'resources/bin/win'
 
 New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
 try {
   Invoke-WebRequest -Uri "$releaseBase/$archiveName" -OutFile $archivePath -UseBasicParsing
-  Invoke-WebRequest -Uri "$releaseBase/SHA256SUMS.txt" -OutFile $sumsPath -UseBasicParsing
-  $checksumLine = Get-Content $sumsPath |
-    Where-Object { $_ -match '^\s*[a-fA-F0-9]{64}\s+\*?numista-windows-x64\.zip\s*$' } |
-    Select-Object -First 1
-  if (-not $checksumLine) {
-    throw "SHA256SUMS.txt does not contain a checksum for $archiveName."
-  }
-  $checksumMatch = [regex]::Match(
-    $checksumLine,
-    '^\s*(?<hash>[a-fA-F0-9]{64})\s+\*?numista-windows-x64\.zip\s*$'
-  )
-  if (-not $checksumMatch.Success) {
-    throw "SHA256SUMS.txt contains an invalid checksum entry for $archiveName."
-  }
-
-  $expectedHash = $checksumMatch.Groups['hash'].Value.ToUpperInvariant()
   $actualHash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($archivePath))).Replace('-', '').ToUpperInvariant()
-  if ($actualHash -ne $expectedHash) {
+  if ($actualHash -ne $expectedHash.ToUpperInvariant()) {
     throw "SHA-256 verification failed for $archiveName."
   }
   Write-Host "Verified SHA-256 for $archiveName."

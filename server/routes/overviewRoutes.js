@@ -21,7 +21,12 @@ app.get('/api/admin/summary', async (req, res) => {
 
   const ledger = chainLedger.adminSummary();
   const purchases = stripeOnramp.adminSummary();
-  const capabilities = await chainAdapter.capabilities();
+  let capabilities;
+  try {
+    capabilities = await chainAdapter.capabilities();
+  } catch (err) {
+    return res.status(503).json({ error: `Chain status unavailable: ${err.message}` });
+  }
   const launchRate = Math.max(0, Number(CONFIG.ECONOMY.LAUNCH_REFERENCE_GBP_PER_NUM) || 0.25);
   let nativeGeneratedNum = null;
   let nativeGeneratedAtomic = null;
@@ -44,6 +49,7 @@ app.get('/api/admin/summary', async (req, res) => {
         numistaRpc.getMinerData(),
         numistaRpc.getDaemonInfoRaw()
       ]);
+      if (!minerData) throw new Error('The daemon does not expose get_miner_data');
       nativeGeneratedAtomic = String(
         minerData?.already_generated_coins ??
         minerData?.miner_data?.already_generated_coins ??
@@ -58,10 +64,15 @@ app.get('/api/admin/summary', async (req, res) => {
       nativeGeneratedError = 'Could not read cumulative native supply from the daemon';
     }
 
-    const walletBalance = await numistaRpc.getWalletBalance(0);
-    const balanceNum = Number(walletBalance.balance);
-    const unlockedBalanceNum = Number(walletBalance.unlockedBalance);
-    if (walletBalance.source === 'wallet_rpc_live' &&
+    let walletBalance;
+    try {
+      walletBalance = await numistaRpc.getWalletBalance(0);
+    } catch (err) {
+      nativeTreasury.error = `Native treasury wallet balance is unavailable: ${err.message}`;
+    }
+    const balanceNum = Number(walletBalance?.balance);
+    const unlockedBalanceNum = Number(walletBalance?.unlockedBalance);
+    if (walletBalance?.source === 'wallet_rpc_live' &&
         Number.isFinite(balanceNum) && Number.isFinite(unlockedBalanceNum)) {
       nativeTreasury = {
         available: true,
@@ -72,7 +83,8 @@ app.get('/api/admin/summary', async (req, res) => {
         error: null
       };
     } else {
-      nativeTreasury.error = walletBalance.error || 'Native treasury wallet balance is unavailable';
+      nativeTreasury.error = walletBalance?.error || nativeTreasury.error ||
+        'Native treasury wallet balance is unavailable';
     }
   }
 
@@ -140,48 +152,52 @@ app.get('/api/admin/summary', async (req, res) => {
 });
 
 app.get('/api/network', async (req, res) => {
-  const capabilities = await chainAdapter.capabilities();
-  const net = capabilities.mode === 'simulate'
-    ? { height: capabilities.chainHeight, online: true, mode: 'simulated', nettype: 'simulated', syncStatus: null }
-    : await numistaRpc.getNetworkInfo();
-  const treasuryBal = CONFIG.CHAIN.TREASURY_USERNAME
-    ? chainLedger.getBalance(CONFIG.CHAIN.TREASURY_USERNAME)
-    : null;
-  let crownEstateFund = treasuryBal ? {
-    available: true,
-    balance: treasuryBal.available,
-    unlockedBalance: treasuryBal.available,
-    pendingBalance: treasuryBal.pending,
-    source: 'chain_ledger'
-  } : { available: false, error: 'Treasury username is not configured' };
-  if (treasuryBal) {
-    try {
-      const watchOnly = await numistaRpc.getCrownEstateFundBalance();
-      crownEstateFund = {
-        available: true,
-        balance: +(Number(watchOnly.balance || 0) + treasuryBal.available).toFixed(6),
-        unlockedBalance: +(Number(watchOnly.unlockedBalance || 0) + treasuryBal.available).toFixed(6),
-        pendingBalance: +(Number(watchOnly.pendingBalance || 0) + treasuryBal.pending).toFixed(6),
-        source: 'combined'
-      };
-    } catch { /* use configured treasury chainLedger balance */ }
-  }
-  if (capabilities.mode !== 'simulate' && !net.height && capabilities.chainHeight) {
-    net.height = capabilities.chainHeight;
-  }
-  res.json({
-    network: net,
-    crownEstateFund,
-    chain: capabilities,
-    config: {
-      ticker: CONFIG.NUMISTA.TICKER,
-      name: CONFIG.NUMISTA.NAME,
-      crownEstateBlockReward: CONFIG.ECONOMY.TREASURY_BLOCK_REWARD_NUM,
-      claimPrice: CONFIG.ECONOMY.PLOT_CLAIM_PRICE_NUM,
-      taxRate: CONFIG.ECONOMY.TAX_RATE_TOWN_HALL,
-      confirmationsRequired: CONFIG.CHAIN.CONFIRMATIONS
+  try {
+    const capabilities = await chainAdapter.capabilities();
+    const net = capabilities.mode === 'simulate'
+      ? { height: capabilities.chainHeight, online: true, mode: 'simulated', nettype: 'simulated', syncStatus: null }
+      : await numistaRpc.getNetworkInfo();
+    const treasuryBal = CONFIG.CHAIN.TREASURY_USERNAME
+      ? chainLedger.getBalance(CONFIG.CHAIN.TREASURY_USERNAME)
+      : null;
+    let crownEstateFund = treasuryBal ? {
+      available: true,
+      balance: treasuryBal.available,
+      unlockedBalance: treasuryBal.available,
+      pendingBalance: treasuryBal.pending,
+      source: 'chain_ledger'
+    } : { available: false, error: 'Treasury username is not configured' };
+    if (treasuryBal) {
+      try {
+        const watchOnly = await numistaRpc.getCrownEstateFundBalance();
+        crownEstateFund = {
+          available: true,
+          balance: +(Number(watchOnly.balance || 0) + treasuryBal.available).toFixed(6),
+          unlockedBalance: +(Number(watchOnly.unlockedBalance || 0) + treasuryBal.available).toFixed(6),
+          pendingBalance: +(Number(watchOnly.pendingBalance || 0) + treasuryBal.pending).toFixed(6),
+          source: 'combined'
+        };
+      } catch { /* use configured treasury chainLedger balance */ }
     }
-  });
+    if (capabilities.mode !== 'simulate' && !net.height && capabilities.chainHeight) {
+      net.height = capabilities.chainHeight;
+    }
+    res.json({
+      network: net,
+      crownEstateFund,
+      chain: capabilities,
+      config: {
+        ticker: CONFIG.NUMISTA.TICKER,
+        name: CONFIG.NUMISTA.NAME,
+        crownEstateBlockReward: CONFIG.ECONOMY.TREASURY_BLOCK_REWARD_NUM,
+        claimPrice: CONFIG.ECONOMY.PLOT_CLAIM_PRICE_NUM,
+        taxRate: CONFIG.ECONOMY.TAX_RATE_TOWN_HALL,
+        confirmationsRequired: CONFIG.CHAIN.CONFIRMATIONS
+      }
+    });
+  } catch (err) {
+    res.status(503).json({ error: `Network status unavailable: ${err.message}` });
+  }
 });
 
 }

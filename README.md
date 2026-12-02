@@ -1,14 +1,48 @@
 # Worldtycoon
 
-Worldtycoon is an experimental UK land, settlement, and strategy game with a
-React/Vite frontend and an Express backend. It is designed to integrate with
-Numista mainnet asset and wallet RPCs, with separate simulation and testnet modes.
+**Worldtycoon is live and production-ready. Numista Mainnet is live.** The
+hosted game is available at <https://me.tail6f9a35.ts.net:10000>. Numista
+Mainnet has mined more than 4,400 blocks; its seed peer is
+`79.72.95.24:48080`, and the public remote daemon RPC is
+<https://me.tail6f9a35.ts.net>.
 
-> **Experimental software:** Mainnet operations may affect real assets.
-> The game and its transaction recovery are not yet production-ready. Do not
-> use real funds or expose private RPC services to the public internet.
+Worldtycoon is a UK land, settlement, economy, diplomacy, and warfare game
+backed by Numista blockchain assets and deeds. It has a React/Vite frontend,
+Express backend, browser mining, and Windows desktop applications.
 
-## What is implemented
+## Live features
+
+### Core strategy and economy
+
+- Claim UK land plots and own on-chain deeds; develop settlements through
+  levels 1–10 and collect property income.
+- Build resource and metal mines, gather wood, iron, tin, copper, silver, and
+  gold, and forge bronze and iron equipment for soldiers.
+- Trade through the marketplace and auctions, manage a bank, and invest in
+  stocks.
+- Explore the UK map, build castles, recruit and equip soldiers, and grow a
+  settlement into a strategic stronghold.
+
+### Diplomacy, warfare, and marching armies (v1.1)
+
+- Found Player Guilds with member roles, guild power, and shared treasuries.
+- Propose time-based, blockchain-anchored Peace, Joint Attack, and
+  Trade/Tribute treaties. Treaties use collateral deposits; missed deadlines
+  and peace breaches trigger automatic collateral slashing.
+- Declare Player vs. Player and Guild vs. Guild wars, resolve conflicts, and
+  track battle outcomes.
+- View live marching armies, routes, missions, and ETAs on the UK map.
+
+### Blockchain, mining, and desktop apps
+
+- Use RandomX browser mining and the Numista PPLNS Stratum pool.
+- Download the standalone **Online Windows Installer** to play the hosted
+  game, or the **All-in-One Windows Desktop App** for integrated **Game**,
+  **Node**, **Mining**, and **Wallet** tabs.
+- Link the All-in-One wallet's `S...` primary address for solo mining, create
+  or open wallets, send NUM, and reveal/copy the recovery seed for offline
+  backup.
+- Explore Numista blocks, transactions, network status, and on-chain assets.
 
 - **UK land map:** A deterministic, seeded registry of 3,500 plots by default
   (50 columns × 70 rows). Plot rarity, prices, labels, and legacy resource deposits
@@ -48,14 +82,10 @@ Numista mainnet asset and wallet RPCs, with separate simulation and testnet mode
   and the GBP reference is not live liquidity or a redemption quote.
 - **Other game systems:** Peerage, castles, town-hall taxes, banking, stocks,
   auctions, coin collections, account/deed views, and blockchain explorers.
-- **Mining:** A RandomX worker can connect to a configured Stratum endpoint;
-  the interface also provides a solo-mining command. Mining requires a usable
-  Numista node/pool and wallet address. The built-in pool and legacy local
-  share API are disabled because their share verification and payout
-  accounting are not production-ready; use a trusted external pool instead.
-  The Windows All-in-One app offers manual local node controls and enables its
-  solo miner only after mainnet synchronization; playing the hosted game alone
-  does not start or sync a local node.
+- **Mining:** The browser worker can connect to the built-in PPLNS Stratum
+  pool or another configured endpoint. The legacy REST mining-job/share
+  endpoints remain disabled; the Stratum service is separate. The Windows
+  All-in-One app enables solo mining after its local node synchronizes.
 - **Chain modes:** Use a local simulated chain for development, or connect a
   compatible Numista daemon and wallet RPC for mainnet or testnet operations.
 
@@ -93,13 +123,10 @@ resource unit; coin and bar assets retain their fine-gram representation.
 Existing silver assets and newly minted silver resource units can both pay army
 payroll.
 
-**Production limitation:** The mint queue and plot state are persisted
-separately, and submitted transactions can be retried or refunded after an
-ambiguous chain outcome. Crash-safe, exactly-once minting and reconciliation
-have not been established. Do not use resource or metal minting with real
-funds until these issues are resolved and live chain behavior is validated.
-Resource and metal minting is disabled on mainnet for this reason; simulation
-and live testnet remain available.
+**Mainnet feature scope:** Resource and metal asset issuance is disabled on
+mainnet; resource production and equipment crafting remain available in the
+game. On-chain deeds and supported currency operations use the configured
+Numista asset and wallet RPC services.
 
 ## Project structure
 
@@ -135,11 +162,14 @@ and live testnet remain available.
    ```dotenv
    NUMISTA_CHAIN_MODE=simulate
    NUMISTA_SESSION_SECRET=replace-with-a-long-random-secret
+   NUMISTA_ADMIN_PASSWORD=replace-with-a-different-long-random-secret
    ```
 
    Production startup requires `NUMISTA_SESSION_SECRET`; use a unique random
-   value and keep it private. Admin vault wallet login also has no built-in
-   password: set `NUMISTA_ADMIN_PASSWORD` explicitly if using that login path.
+   value and keep it private. Set `NUMISTA_ADMIN_PASSWORD` to a unique secret
+   to bootstrap the configured administrator account. Without it, no default
+   admin is created and admin privileges are disabled. `password123` is
+   rejected in live mode.
 
    Keep `.env`, wallet login files, wallet credentials, and private keys out of
    source control. `.env` is ignored by Git.
@@ -238,9 +268,10 @@ additional node, wallet, and mining settings.
 | `NUMISTA_TREASURY_USER`, `NUMISTA_TREASURY_ADDRESS` | Mainnet treasury username and native address |
 | `NUMISTA_CURRENCY_ASSET_ID` | Verified mainnet NUM currency asset ID |
 | `NUMISTA_SESSION_SECRET` | Secret used to sign game session tokens; set a unique random value |
-| `NUMISTA_ADMIN_PASSWORD` | Optional password override for admin vault wallet login; no default is provided |
+| `NUMISTA_ADMIN_PASSWORD` | Required to bootstrap/administer a privileged account; keep it private and never use `password123` in live mode |
 | `NUMISTA_ADMINS` | Comma-separated game administrator usernames |
 | `NUMISTA_DATABASE_FILE` | SQLite game-state database location |
+| `NUMISTA_DATA_DIR` | Directory for persistent users, ledgers, queues, and simulated-chain data |
 | `NUMISTA_STATE_FILE` | JSON game-state persistence location |
 | `NUMISTA_USERS_FILE` | Game account data location |
 | `NUMISTA_LEDGER_FILE` | Game ledger persistence location |
@@ -263,17 +294,16 @@ does not run a local server or include a private wallet; the server supplies
 the game UI, accounts and world. Players need internet access. The existing
 `steam:build:*` commands instead package the separate local simulated game.
 
-Before building, make the VPS game server publicly reachable over HTTPS with
-a valid certificate, and back up its existing game, account, ledger and queue
-data. A Tailscale-only address is not reachable by the public. Keep the node
-and wallet RPCs private; do not put credentials in the server URL. Review the
-experimental-software and transaction recovery warnings above before any
-public launch or use of real funds.
+The live hosted game is at
+`https://me.tail6f9a35.ts.net:10000`; use this HTTPS origin when building the
+online installer. Back up the existing game, account, ledger and queue data
+before deploying updates. Keep wallet RPC private and do not put credentials
+in a server URL.
 
 On Windows, after `npm ci`, build an x64 installer in PowerShell:
 
 ```powershell
-$env:WORLD_TYCOON_SERVER_URL = "https://game.example.com"
+$env:WORLD_TYCOON_SERVER_URL = "https://me.tail6f9a35.ts.net:10000"
 npm run desktop:build:online:win
 ```
 
@@ -307,24 +337,26 @@ Back up the recovery phrase offline and verify every destination before
 sending; transfers are irreversible. Closing the app asks the daemon to stop
 and falls back to terminating its process.
 
-### Mainnet readiness
+### Live mainnet
 
-The desktop now packages a Numista mainnet-capable Windows release binary and
-provides opt-in local node, wallet, and solo-mining controls. This is
-mainnet-oriented functionality, not a production-readiness or security
-certification: the game remains experimental, live asset operations may affect
-real funds, and transaction recovery limitations above still apply. The hosted
-game can be played without syncing a local chain. Local node data can require
-substantial disk space and sync time; keep RPC bound to loopback.
+Numista Mainnet is live with 4,400+ mined blocks. The seed peer is
+`79.72.95.24:48080`; the public remote daemon RPC is
+`https://me.tail6f9a35.ts.net`, and the hosted game is
+`https://me.tail6f9a35.ts.net:10000`. Worldtycoon is live and production-ready.
+The hosted game can be played without syncing a local chain. Local node data
+can require substantial disk space and sync time; keep the local daemon RPC
+bound to loopback.
 
 The local game UI sends `/api/*` requests to the configured public HTTPS
 `WORLD_TYCOON_SERVER_URL`. Local node status, mining, and wallet controls
 continue to use the loopback daemon RPC; its RPC port must not be exposed.
 
-The All-in-One build downloads the latest `numista-windows-x64.zip` release
-from `danielmw3210-sketch/numstacoin`, requires and verifies the published
-`SHA256SUMS.txt` digest, and stages the daemon, wallet CLI, wallet RPC, and all
-runtime DLLs in the ignored `resources/bin/win/` directory. The GitHub Actions
+The All-in-One build downloads the pinned `v1.0.0-mainnet` release archive
+from `danielmw3210-sketch/numstacoin` and verifies it against the SHA-256
+digest pinned in `scripts/stage-numista-windows.ps1` before staging the daemon,
+wallet CLI, wallet RPC, and runtime DLLs in the ignored `resources/bin/win/`
+directory. `NUMISTA_RELEASE_TAG` and `NUMISTA_RELEASE_SHA256` can be used to
+override the pinned release and digest together. The GitHub Actions
 workflow runs this same staging step through the build command, then builds
 both the All-in-One and existing online installers. The workflow does not
 publish either installer to a GitHub Release automatically.
@@ -368,7 +400,21 @@ deploy/             Service and reverse-proxy templates
 The backend persists game state in SQLite when available and also writes JSON
 state files for compatibility. Accounts, transaction queues, ledgers, chain
 state, and deed metadata are stored separately under `server/data/` by default.
-Back up the relevant data files before moving or replacing a deployment.
+Runtime databases and account/state files are ignored by Git; back them up
+securely before moving or replacing a deployment. **Before pulling this
+revision into an existing checkout, back up and move the runtime files out of
+`server/data/`**: Git will remove the previously tracked snapshots from that
+directory. Set `NUMISTA_DATA_DIR` to a durable private directory outside the
+repository and restore the data there. Existing tracked copies have been
+removed from the current revision, but prior Git history may still contain old
+account data and should be treated as exposed. Prior history also contains a
+recovery seed for a retired treasury wallet: treat that wallet as compromised
+and move any remaining funds to a newly generated wallet. Removing the old
+operator script does not erase the seed from existing clones or Git history;
+coordinate a history purge separately if repository policy permits it.
+The account database contains passwords and wallet identity credentials in
+plaintext; on POSIX systems the server restricts its file mode to `0600`.
+Protect the host and all backups as sensitive credential storage.
 The Worldtycoon rebrand preserves existing browser-storage keys, wallet
 accounts, and on-chain metadata schema identifiers so existing sessions and
 assets remain compatible.

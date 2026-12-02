@@ -5,8 +5,6 @@
  * Safe to re-run: create_asset is idempotent on the node for identical params.
  */
 import { numistaRpc } from '../numista/rpc.js';
-import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE } from '../data/deedRegistry.js';
-import { CURRENCY_METADATA_HASH } from '../numista/chainAdapter.js';
 import { CONFIG } from '../config.js';
 
 const candidates = ['numista-wallet', 'wallet2', 'me', 'admin'];
@@ -31,20 +29,6 @@ for (const name of candidates) {
     console.log('public spend key:', key.key);
   } catch (err) {
     console.log('read failed:', err.message);
-  }
-  try {
-    const result = await rpc('numista_asset_operation', {
-      action: 'create_asset',
-      asset_id: NUM_ASSET_ID,
-      asset_type: CURRENCY_ASSET_TYPE,
-      max_supply: CONFIG.CHAIN.MAX_SUPPLY_UNITS,
-      metadata_hash: CURRENCY_METADATA_HASH,
-      do_not_relay: false
-    });
-    console.log('CREATE ASSET OK:', JSON.stringify(result));
-    break;
-  } catch (err) {
-    console.log('create_asset:', err.message);
   }
 }
 

@@ -6,4 +6,12 @@ resources/bin/win/
 *.keys
 server/data/stripeOrders.json
 server/data/stripeOrders.json.tmp
+server/data/*.sqlite
+server/data/*.sqlite-*
+server/data/gameState.json
+server/data/users.json
+server/data/ledgerState.json
+server/data/mintQueue.json
+server/data/simChain.json
+server/data/pplnsStratum.json
 

@@ -97,7 +97,12 @@ app.post('/api/auth/wallet-register', async (req, res) => {
     }
 
     const created = await numistaRpc.registerWalletAddress();
-    const role = created.accountIndex === 0 ? 'admin' : 'user';
+    const role = created.accountIndex === 0 && userManager.isConfiguredAdmin(created.username)
+      ? 'admin'
+      : 'user';
+    const accountPassword = role === 'admin'
+      ? process.env.NUMISTA_ADMIN_PASSWORD
+      : created.secretPassword;
     const identityReceipt = makeIdentityReceipt({
       address: created.address,
       username: created.username,
@@ -107,12 +112,12 @@ app.post('/api/auth/wallet-register', async (req, res) => {
     });
     upsertWalletUser({
       username: created.username,
-      password: created.secretPassword,
+      password: accountPassword,
       role,
       receiveAddress: { address: created.address, accountIndex: created.accountIndex, addressIndex: 0 },
       identityReceipt
     });
-    const token = userManager.login({ username: created.username, password: created.secretPassword }).token;
+    const token = userManager.issueToken(created.username);
     res.json({
       success: true,
       address: created.address,
@@ -151,13 +156,18 @@ app.post('/api/auth/wallet-login', async (req, res) => {
         txHash: stored.identityReceipt.txHash || null,
         blockHeight: stored.identityReceipt.blockHeight ?? null,
         secretPassword: storedSecret,
-        role: stored.role || 'user',
+        role: userManager.getRole(stored.username),
         token
       });
     }
 
     const verified = await numistaRpc.authenticateByAddressOrName(id, pw);
-    const role = verified.accountIndex === 0 ? 'admin' : 'user';
+    const role = verified.accountIndex === 0 && userManager.isConfiguredAdmin(verified.username)
+      ? 'admin'
+      : 'user';
+    const accountPassword = role === 'admin'
+      ? process.env.NUMISTA_ADMIN_PASSWORD
+      : pw;
     const identityReceipt = makeIdentityReceipt({
       address: verified.address,
       username: verified.username,
@@ -167,12 +177,12 @@ app.post('/api/auth/wallet-login', async (req, res) => {
     });
     upsertWalletUser({
       username: verified.username,
-      password: pw,
+      password: accountPassword,
       role,
       receiveAddress: { address: verified.address, accountIndex: verified.accountIndex, addressIndex: 0 },
       identityReceipt
     });
-    const token = userManager.login({ username: verified.username, password: pw }).token;
+    const token = userManager.issueToken(verified.username);
     res.json({
       success: true,
       address: verified.address,
@@ -182,7 +192,7 @@ app.post('/api/auth/wallet-login', async (req, res) => {
       txHash: verified.txHash,
       blockHeight: null,
       secretPassword: identityReceipt.secretPassword,
-      role,
+      role: userManager.getRole(verified.username),
       token
     });
   } catch (e) {
@@ -205,7 +215,7 @@ app.get('/api/auth/identity-receipt', (req, res) => {
     blockHeight: receipt?.blockHeight ?? null
   });
 });
-app.post("/api/auth/claim-username", async (req, res) => { try { const cur = requireSessionUser(req, res); if (!cur) return; const recv = await getOrCreateReceiveAddress(cur); const u = userManager.getUser(cur); const feeJob = gameStore._enqueueNumTransfer({ type: 'handle_mint', from: cur, to: 'crown_treasury', amount: 1, description: 'Mint Tradeable @Handle (1 NUM)' }); const claimed = await numistaRpc.claimOnChainUsername(recv.accountIndex, req.body?.username, u?.password || ""); chainLedger.enqueueUsernameRegistration(claimed, recv.address); if (!userManager.users.has(claimed)) userManager.register({ username: claimed, password: u?.password || "password123" }); userManager.setReceiveAddress(claimed, recv); const loginRes = userManager.login({ username: claimed, password: u?.password || "password123" }); res.json({ success: true, username: claimed, address: recv.address, token: loginRes.token }); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post("/api/auth/claim-username", async (req, res) => { try { const cur = requireSessionUser(req, res); if (!cur) return; const recv = await getOrCreateReceiveAddress(cur); const u = userManager.getUser(cur); const feeJob = gameStore._enqueueNumTransfer({ type: 'handle_mint', from: cur, to: 'crown_treasury', amount: 1, description: 'Mint Tradeable @Handle (1 NUM)' }); const claimed = await numistaRpc.claimOnChainUsername(recv.accountIndex, req.body?.username, u?.password || ""); chainLedger.enqueueUsernameRegistration(claimed, recv.address); if (!userManager.users.has(claimed)) userManager.register({ username: claimed, password: u?.password }); userManager.setReceiveAddress(claimed, recv); const loginRes = userManager.login({ username: claimed, password: u?.password }); res.json({ success: true, username: claimed, address: recv.address, token: loginRes.token }); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/titles/buy', (req, res) => {
   try {
     const username = requireSessionUser(req, res);

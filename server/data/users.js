@@ -16,9 +16,14 @@ const USERS_FILE = process.env.NUMISTA_USERS_FILE || dataPath('users.json');
 
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
 const configuredSessionSecret = process.env.NUMISTA_SESSION_SECRET;
+const configuredAdminPassword = process.env.NUMISTA_ADMIN_PASSWORD || '';
 
 if (process.env.NODE_ENV === 'production' && !configuredSessionSecret) {
   throw new Error('NUMISTA_SESSION_SECRET must be set in production');
+}
+
+if (CONFIG.CHAIN.MODE === 'live' && configuredAdminPassword === 'password123') {
+  throw new Error('NUMISTA_ADMIN_PASSWORD must not be password123 in live mode');
 }
 
 const SESSION_SECRET = configuredSessionSecret || crypto.randomBytes(32).toString('hex');
@@ -30,8 +35,9 @@ class UserManager {
 
     if (this.users.size === 0) {
       this._seedDefaults();
-      this.save();
     }
+    this._ensureConfiguredAdmin();
+    if (this.users.size) this.save();
   }
 
   _load() {
@@ -41,12 +47,19 @@ class UserManager {
       let repaired = false;
       (raw.users || []).forEach(user => {
         if (!user?.username) return;
+        const username = user.username.toLowerCase();
+        const admin = user.role === 'admin' && this.isConfiguredAdmin(username);
+        const insecureLivePassword = CONFIG.CHAIN.MODE === 'live' && user.password === 'password123';
         if (!user.wallet || typeof user.wallet !== 'object' || !Array.isArray(user.wallet.transfers)) repaired = true;
         if (typeof user.receiveAddress === 'string') repaired = true;
-        this.users.set(user.username.toLowerCase(), {
-          username: user.username.toLowerCase(),
-          password: user.password || 'password123',
-          role: user.role === 'admin' ? 'admin' : 'user',
+        this.users.set(username, {
+          username,
+          password: admin
+            ? configuredAdminPassword
+            : typeof user.password === 'string' && user.password && !insecureLivePassword
+              ? user.password
+              : crypto.randomBytes(32).toString('hex'),
+          role: admin ? 'admin' : user.role === 'institution' ? 'institution' : 'user',
           createdAt: user.createdAt || new Date().toISOString(),
           // Older account files may contain `wallet: null`; always repair the
           // record in memory so subsequent saves persist a usable wallet shape.
@@ -98,25 +111,29 @@ class UserManager {
   }
 
   _seedDefaults() {
-    this.users.set('danie', {
-      username: 'danie',
-      password: 'password123',
-      role: 'admin',
-      createdAt: '2026-11-18T12:00:00Z',
-      wallet: this._emptyWallet()
-    });
-    this.users.set('mercantile', {
-      username: 'mercantile',
-      password: 'password123',
-      role: 'user',
-      createdAt: '2026-11-18T13:00:00Z',
-      wallet: this._emptyWallet()
-    });
     // Public treasury that receives deed payments. Not a login account.
     this.users.set('crown_treasury', {
       username: 'crown_treasury',
       password: crypto.randomBytes(18).toString('hex'),
       role: 'institution',
+      createdAt: new Date().toISOString(),
+      wallet: this._emptyWallet()
+    });
+  }
+
+  _ensureConfiguredAdmin() {
+    if (!configuredAdminPassword.trim()) return;
+    const username = CONFIG.ADMIN_USERS[0] || 'danie';
+    const admin = this.users.get(username);
+    if (admin) {
+      admin.password = configuredAdminPassword;
+      admin.role = 'admin';
+      return;
+    }
+    this.users.set(username, {
+      username,
+      password: configuredAdminPassword,
+      role: 'admin',
       createdAt: new Date().toISOString(),
       wallet: this._emptyWallet()
     });
@@ -128,7 +145,8 @@ class UserManager {
       fs.writeFileSync(USERS_FILE, JSON.stringify({
         savedAt: new Date().toISOString(),
         users: [...this.users.values()]
-      }, null, 2), 'utf8');
+      }, null, 2), { encoding: 'utf8', mode: 0o600 });
+      if (process.platform !== 'win32') fs.chmodSync(USERS_FILE, 0o600);
     } catch (err) {
       console.warn('[users] Could not save accounts:', err.message);
     }
@@ -143,11 +161,22 @@ class UserManager {
     if (this.users.has(cleanUser)) {
       throw new Error(`Username '@${cleanUser}' is already registered`);
     }
+    if (typeof password !== 'string' || !password.trim()) {
+      throw new Error('A non-empty password is required');
+    }
+    if (CONFIG.CHAIN.MODE === 'live' && password === 'password123') {
+      throw new Error('password123 is not allowed in live mode');
+    }
+
+    const isConfiguredAdmin = CONFIG.ADMIN_USERS.includes(cleanUser);
+    if (isConfiguredAdmin && configuredAdminPassword && password !== configuredAdminPassword) {
+      throw new Error('Use NUMISTA_ADMIN_PASSWORD to create the configured administrator account');
+    }
 
     const record = {
       username: cleanUser,
-      password: password || 'password123',
-      role: CONFIG.ADMIN_USERS.includes(cleanUser) ? 'admin' : 'user',
+      password,
+      role: isConfiguredAdmin && Boolean(configuredAdminPassword) ? 'admin' : 'user',
       createdAt: new Date().toISOString(),
       wallet: this._emptyWallet(),
       receiveAddress: null,
@@ -161,7 +190,7 @@ class UserManager {
 
     return {
       username: record.username,
-      role: record.role,
+      role: this.getRole(record.username),
       token: this.issueToken(record.username)
     };
   }
@@ -175,7 +204,7 @@ class UserManager {
 
     return {
       username: user.username,
-      role: user.role || 'user',
+      role: this.getRole(user.username),
       token: this.issueToken(user.username)
     };
   }
@@ -206,13 +235,18 @@ class UserManager {
 
   isAdmin(username) {
     const user = this.getUser(username);
-    if (user?.role === 'admin') return true;
-    return CONFIG.ADMIN_USERS.includes(String(username || '').trim().toLowerCase());
+    return this.isConfiguredAdmin(username) && user?.role === 'admin';
+  }
+
+  isConfiguredAdmin(username) {
+    const cleanUser = String(username || '').trim().toLowerCase();
+    return Boolean(configuredAdminPassword) && CONFIG.ADMIN_USERS.includes(cleanUser);
   }
 
   getRole(username) {
     const user = this.getUser(username);
-    return user?.role || (CONFIG.ADMIN_USERS.includes(String(username || '').trim().toLowerCase()) ? 'admin' : 'user');
+    if (this.isAdmin(username)) return 'admin';
+    return user?.role === 'institution' ? 'institution' : 'user';
   }
 
   getUser(username) {

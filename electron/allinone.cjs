@@ -36,6 +36,14 @@ function numToAtomic(amount) {
   return BigInt(whole) * 1_000_000_000_000n + BigInt(fraction);
 }
 
+function recoveryPhraseFromResult(result) {
+  const phrase = typeof result === 'string' ? result : result?.key;
+  if (typeof phrase !== 'string' || phrase.trim().split(/\s+/).length !== 25) {
+    throw new Error('Wallet RPC did not return a recognizable 25-word recovery phrase. Make sure the wallet is fully initialized and unlocked.');
+  }
+  return phrase.trim().split(/\s+/).join(' ');
+}
+
 class WalletRpcController {
   constructor({
     userDataPath,
@@ -69,10 +77,27 @@ class WalletRpcController {
       signal: AbortSignal.timeout(8000)
     });
     if (!response.ok) throw new Error(`Local Numista wallet RPC returned HTTP ${response.status}.`);
-    const body = await response.json();
-    if (body.error) throw new Error(body.error.message || `Wallet RPC ${method} failed.`);
-    if (!body.result) throw new Error(`Wallet RPC ${method} returned an invalid response.`);
-    return body.result;
+    let body;
+    try {
+      body = JSON.parse(await response.text());
+      if (typeof body === 'string') body = JSON.parse(body);
+    } catch {
+      throw new Error(`Wallet RPC ${method} returned invalid JSON.`);
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new Error(`Wallet RPC ${method} returned an invalid JSON-RPC response.`);
+    }
+    if (body.error) {
+      const message = typeof body.error.message === 'string' && body.error.message.trim()
+        ? body.error.message.trim()
+        : `Wallet RPC ${method} failed.`;
+      throw new Error(`Wallet RPC ${method} failed: ${message}`);
+    }
+    if (body.result && typeof body.result === 'object') return body.result;
+    if (method === 'query_key' && (typeof body.result === 'string' || typeof body.key === 'string')) {
+      return body.result ?? body;
+    }
+    throw new Error(`Wallet RPC ${method} returned an invalid response.`);
   }
 
   async _ensureRunning() {
@@ -190,11 +215,15 @@ class WalletRpcController {
     await this._rpc('create_wallet', { filename: name, password, language: 'English' });
     this.openWalletPath = walletPath;
     const status = await this._refreshWalletStatus(name);
-    const key = await this._rpc('query_key', { key_type: 'mnemonic' });
-    if (typeof key.key !== 'string' || key.key.trim().split(/\s+/).length !== 25) {
-      throw new Error('Wallet RPC did not return a recognizable recovery phrase.');
+    try {
+      const key = await this._rpc('query_key', { key_type: 'mnemonic' });
+      return { ...status, recoveryPhrase: recoveryPhraseFromResult(key) };
+    } catch (error) {
+      return {
+        ...status,
+        recoveryPhraseError: error.message || 'Could not retrieve the recovery phrase.'
+      };
     }
-    return { ...status, recoveryPhrase: key.key };
   }
 
   async openWallet(name, password) {
@@ -217,10 +246,7 @@ class WalletRpcController {
   async getWalletSeed(name, password) {
     await this._openWallet(name, password);
     const result = await this._rpc('query_key', { key_type: 'mnemonic' });
-    if (typeof result.key !== 'string' || result.key.trim().split(/\s+/).length !== 25) {
-      throw new Error('Wallet RPC did not return a recognizable recovery phrase.');
-    }
-    return { recoveryPhrase: result.key };
+    return { recoveryPhrase: recoveryPhraseFromResult(result) };
   }
 
   async sendNum(name, password, address, amount) {
@@ -317,6 +343,7 @@ if (!SINGLE_INSTANCE_LOCK) {
   handle('numista:open-wallet', (name, password) => walletRpc.openWallet(name, password));
   handle('numista:create-wallet', (name, password) => walletRpc.createWallet(name, password));
   handle('numista:get-wallet-status', (name, password) => walletRpc.getWalletStatus(name, password));
+  handle('numista:get-recovery-seed', (name, password) => walletRpc.getWalletSeed(name, password));
   handle('numista:get-wallet-seed', (name, password) => walletRpc.getWalletSeed(name, password));
   handle('numista:send-num', (name, password, address, amount) =>
     walletRpc.sendNum(name, password, address, amount));

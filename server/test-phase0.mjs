@@ -19,12 +19,15 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { StripeOnramp } from './payment/stripeOnramp.js';
+import { installAsyncRouteErrorHandling } from './asyncRouteErrors.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.TEST_PORT || 3101);
 const BASE = `http://127.0.0.1:${PORT}`;
 const TEMP = fs.mkdtempSync(path.join(os.tmpdir(), 'worldtycoon-phase0-'));
+const TEST_ADMIN_PASSWORD = 'phase0-admin-password';
+const TEST_PLAYER_PASSWORD = 'phase0-player-password';
 const sessionTokens = new Map();
 
 const results = [];
@@ -97,7 +100,154 @@ async function waitForTreatySettlement(treatyId, user = 'danie', timeoutMs = 300
 }
 
 async function main() {
-  fs.copyFileSync(path.join(ROOT, 'server/data/users.json'), path.join(TEMP, 'users.json'));
+  const registeredRoutes = new Map();
+  const testApp = Object.fromEntries(['get', 'post', 'put', 'patch', 'delete'].map(method => [
+    method,
+    function (route, ...handlers) {
+      registeredRoutes.set(`${method}:${route}`, handlers);
+      return this;
+    }
+  ]));
+  installAsyncRouteErrorHandling(testApp);
+  testApp.get('/api/test/async-error', async () => {
+    throw new Error('expected asynchronous route failure');
+  });
+  const asyncRouteError = await new Promise(resolve => {
+    registeredRoutes.get('get:/api/test/async-error')[0]({}, {}, resolve);
+  });
+  check('asynchronous route failures are forwarded to Express',
+    asyncRouteError?.message === 'expected asynchronous route failure');
+
+  const adminBootstrapUsersPath = path.join(TEMP, 'admin-bootstrap-users.json');
+  const adminBootstrap = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    const { userManager } = await import('./server/data/users.js');
+    assert.equal(userManager.getUser('danie')?.role, 'admin');
+    assert.equal(userManager.login({
+      username: 'danie',
+      password: process.env.NUMISTA_ADMIN_PASSWORD
+    }).role, 'admin');
+    assert.throws(() => userManager.login({ username: 'danie', password: 'password123' }), /Invalid password/);
+  `], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      NUMISTA_CHAIN_MODE: 'simulate',
+      NUMISTA_ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+      NUMISTA_ADMINS: 'danie',
+      NUMISTA_SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+      NUMISTA_USERS_FILE: adminBootstrapUsersPath
+    }
+  });
+  check('configured admin password bootstraps the administrator',
+    adminBootstrap.status === 0,
+    adminBootstrap.status === 0 ? adminBootstrap.stdout.trim() : adminBootstrap.stderr.trim());
+  const accountFileIsPrivate = process.platform === 'win32' ||
+    (fs.existsSync(adminBootstrapUsersPath) && (fs.statSync(adminBootstrapUsersPath).mode & 0o777) === 0o600);
+  check('account database is owner-only on POSIX',
+    accountFileIsPrivate);
+
+  const noAdminBootstrap = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    const { userManager } = await import('./server/data/users.js');
+    assert.equal(userManager.getUser('danie'), null);
+    assert.throws(() => userManager.register({ username: 'danie' }), /password is required/);
+    assert.equal(userManager.register({
+      username: 'danie',
+      password: 'phase0-ordinary-password'
+    }).role, 'user');
+    assert.equal(userManager.isAdmin('danie'), false);
+  `], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      NUMISTA_CHAIN_MODE: 'simulate',
+      NUMISTA_ADMIN_PASSWORD: '',
+      NUMISTA_ADMINS: 'danie',
+      NUMISTA_SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+      NUMISTA_USERS_FILE: path.join(TEMP, 'no-admin-bootstrap-users.json')
+    }
+  });
+  check('missing admin password creates no default admin or registration privilege',
+    noAdminBootstrap.status === 0,
+    noAdminBootstrap.status === 0 ? noAdminBootstrap.stdout.trim() : noAdminBootstrap.stderr.trim());
+
+  const weakLiveAdmin = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    await import('./server/data/users.js');
+  `], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      NUMISTA_CHAIN_MODE: 'live',
+      NUMISTA_ADMIN_PASSWORD: 'password123',
+      NUMISTA_SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+      NUMISTA_USERS_FILE: path.join(TEMP, 'weak-live-admin-users.json')
+    }
+  });
+  check('weak administrator password is rejected in live mode',
+    weakLiveAdmin.status !== 0 && /must not be password123/.test(weakLiveAdmin.stderr));
+
+  const legacyUsersPath = path.join(TEMP, 'legacy-live-users.json');
+  const emptyTestWallet = {
+    balance: 0,
+    unlockedBalance: 0,
+    pendingBalance: 0,
+    lockedBalance: 0,
+    transfers: []
+  };
+  fs.writeFileSync(legacyUsersPath, JSON.stringify({
+    users: [
+      { username: 'danie', password: 'password123', role: 'admin', wallet: emptyTestWallet },
+      { username: 'mercantile', password: 'password123', role: 'user', wallet: emptyTestWallet }
+    ]
+  }));
+  const legacyLiveCredentials = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    const { userManager } = await import('./server/data/users.js');
+    assert.equal(userManager.login({
+      username: 'danie',
+      password: process.env.NUMISTA_ADMIN_PASSWORD
+    }).role, 'admin');
+    assert.throws(() => userManager.login({ username: 'danie', password: 'password123' }), /Invalid password/);
+    assert.throws(() => userManager.login({ username: 'mercantile', password: 'password123' }), /Invalid password/);
+    assert.equal(userManager.isAdmin('mercantile'), false);
+    assert.throws(() => userManager.register({
+      username: 'new-player',
+      password: 'password123'
+    }), /not allowed in live mode/);
+  `], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      NUMISTA_CHAIN_MODE: 'live',
+      NUMISTA_ADMIN_PASSWORD: 'phase0-live-admin-password',
+      NUMISTA_ADMINS: 'danie',
+      NUMISTA_SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+      NUMISTA_USERS_FILE: legacyUsersPath
+    }
+  });
+  check('legacy default credentials are invalidated in live mode',
+    legacyLiveCredentials.status === 0,
+    legacyLiveCredentials.status === 0 ? legacyLiveCredentials.stdout.trim() : legacyLiveCredentials.stderr.trim());
+
+  const emptyWallet = {
+    balance: 0,
+    unlockedBalance: 0,
+    pendingBalance: 0,
+    lockedBalance: 0,
+    transfers: []
+  };
+  fs.writeFileSync(path.join(TEMP, 'users.json'), JSON.stringify({
+    users: [
+      { username: 'danie', password: TEST_ADMIN_PASSWORD, role: 'admin', wallet: emptyWallet },
+      { username: 'mercantile', password: TEST_PLAYER_PASSWORD, role: 'user', wallet: emptyWallet },
+      { username: 'crown_treasury', password: 'test-institution', role: 'institution', wallet: emptyWallet }
+    ]
+  }));
   const mainnetProbeScript = `
     import assert from 'node:assert/strict';
     const { CONFIG } = await import('./server/config.js');
@@ -140,6 +290,10 @@ async function main() {
     };
     chainAdapter._walletJsonRpc = async () => ({ version: 'mock' });
     assert.equal((await chainAdapter.probeLive()).ready, true);
+    for (const network of ['mainnet', 'numista-mainnet', 'numista mainnet']) {
+      daemonNetwork = network;
+      assert.equal((await chainAdapter.probeLive()).ready, true, network);
+    }
     synchronized = undefined;
     const unknownSync = await chainAdapter.probeLive();
     assert.equal(unknownSync.ready, false);
@@ -211,12 +365,14 @@ async function main() {
       }]
     };
     const requests = [];
+    let restrictedMinerData = false;
     numistaRpc.daemonUrl = 'http://mock-daemon';
     globalThis.fetch = async (url, options) => {
       if (!String(url).startsWith('http://mock-daemon/')) return originalFetch(url, options);
       const request = { url: String(url), body: JSON.parse(options.body) };
       requests.push(request);
       if (request.url.endsWith('/json_rpc') && request.body.method === 'get_miner_data') {
+        if (restrictedMinerData) return new Response('not found', { status: 404 });
         return Response.json({ result: { height: 1827, already_generated_coins: 5000000000000 } });
       }
       if (request.url.endsWith('/get_info')) return Response.json({ height: 1827 });
@@ -272,6 +428,15 @@ async function main() {
     const minerRequest = requests.find(request => request.body.method === 'get_miner_data');
     assert.equal(minerRequest.url, 'http://mock-daemon/json_rpc');
     assert.deepEqual(minerRequest.body.params, {});
+
+    restrictedMinerData = true;
+    const restrictedPortfolio = await fetch('http://127.0.0.1:' + port + '/api/wallet/portfolio', {
+      headers: { Authorization: 'Bearer ' + user.token }
+    });
+    assert.equal(restrictedPortfolio.status, 200);
+    const restrictedBalances = await restrictedPortfolio.json();
+    assert.equal(restrictedBalances.nativeSupply.available, false);
+    assert.match(restrictedBalances.nativeSupply.error, /does not expose get_miner_data/);
     process.exit(0);
   `;
   const missingMainnetConfig = spawnSync(process.execPath, ['--input-type=module', '-e', missingMainnetConfigScript], {
@@ -287,6 +452,8 @@ async function main() {
       NUMISTA_WALLET_RPC: '',
       NUMISTA_TREASURY_USER: '',
       NUMISTA_SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+      NUMISTA_ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+      NUMISTA_ADMINS: 'danie',
       NUMISTA_STATE_FILE: path.join(TEMP, 'mainnet-state.json'),
       NUMISTA_DATABASE_FILE: path.join(TEMP, 'mainnet-state.sqlite'),
       NUMISTA_LEDGER_FILE: path.join(TEMP, 'mainnet-ledger.json'),
@@ -363,6 +530,8 @@ async function main() {
       ...process.env,
       PORT: String(PORT),
       NUMISTA_SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+      NUMISTA_ADMIN_PASSWORD: TEST_ADMIN_PASSWORD,
+      NUMISTA_ADMINS: 'danie',
       NUMISTA_SIM_DANIE: '3000',
       NUMISTA_SIM_TREASURY: '5000',
       NUMISTA_CHAIN_MODE: 'simulate',
@@ -400,6 +569,19 @@ async function main() {
 
     const missingAsset = await api('/assets/missing-sprite-test.png');
     check('missing assets return 404 instead of the frontend HTML', missingAsset.status === 404);
+    const unknownApi = await fetch(`${BASE}/api/no-such-route`);
+    check('unknown API routes return a JSON 404',
+      unknownApi.status === 404 &&
+      (unknownApi.headers.get('content-type') || '').includes('application/json') &&
+      (await unknownApi.json()).error === 'API route not found');
+    const malformedApi = await fetch(`${BASE}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid'
+    });
+    const malformedBody = await malformedApi.json();
+    check('malformed API request bodies return a JSON 400',
+      malformedApi.status === 400 && malformedBody.error === 'Request body must be valid JSON');
 
     /* ---- 1. capabilities ---- */
     const caps = await api('/api/network/capabilities');
@@ -450,7 +632,7 @@ async function main() {
     check('all plot names unique', new Set(names).size === names.length,
       `${new Set(names).size} distinct`);
 
-    const auth = await api('/api/auth/login', { method: 'POST', body: { username: 'danie', password: 'password123' } });
+    const auth = await api('/api/auth/login', { method: 'POST', body: { username: 'danie', password: TEST_ADMIN_PASSWORD } });
     check('admin login works', auth.json?.role === 'admin', auth.json?.role);
     const adminSummary = await api('/api/admin/summary', { user: 'danie' });
     check('admin summary reports supply, purchases, and GBP reference',
@@ -472,7 +654,7 @@ async function main() {
       Math.abs(Number(adminSummary.json?.plotValuation?.askingOrBasePriceNum) - expectedAskingOrBasePriceNum) < 0.0001 &&
       Number(adminSummary.json?.plotValuation?.basePriceGbp) === Number((expectedBasePriceNum * 0.25).toFixed(2)),
       adminSummary.text || adminSummary.json?.error || '');
-    const merc = await api('/api/auth/login', { method: 'POST', body: { username: 'mercantile', password: 'password123' } });
+    const merc = await api('/api/auth/login', { method: 'POST', body: { username: 'mercantile', password: TEST_PLAYER_PASSWORD } });
     check('non-admin login works', merc.json?.role === 'user', merc.json?.role);
     check('simulated chain blocks native-wallet checkout',
       (await api('/api/onramp/order', {

@@ -364,7 +364,18 @@ app.get('/api/wallet/portfolio', async (req, res) => {
   const username = requireSessionUser(req, res);
   if (!username) return;
 
-  const capabilities = await chainAdapter.capabilities();
+  let capabilities;
+  try {
+    capabilities = await chainAdapter.capabilities();
+  } catch (err) {
+    return res.status(503).json({
+      error: `Numista RPC unavailable: ${err.message}`,
+      gameNum: { available: false },
+      nativeNum: { available: false },
+      nativeSupply: { available: false },
+      asOf: new Date().toISOString()
+    });
+  }
   const height = Number(capabilities.chainHeight || 0);
   const network = capabilities.mode === 'simulate' ? 'simulated' : CONFIG.NUMISTA.NETTYPE;
   const launchRate = Number.isFinite(CONFIG.ECONOMY.LAUNCH_REFERENCE_GBP_PER_NUM)
@@ -435,18 +446,27 @@ app.get('/api/wallet/portfolio', async (req, res) => {
         numistaRpc.getMinerData()
       ]);
       const liveHeight = Number(daemonInfo?.height ?? minerData?.height ?? (height || 0));
-      const generatedAtomic = String(
-        minerData?.already_generated_coins ??
-        minerData?.miner_data?.already_generated_coins ??
-        '0'
-      );
-      nativeSupply = {
-        available: true,
-        generatedAtomic,
-        generatedNum: atomicUnitsToDecimal(generatedAtomic),
-        kind: 'cumulative_generated',
-        height: liveHeight
-      };
+      if (minerData) {
+        const generatedAtomic = String(
+          minerData.already_generated_coins ??
+          minerData.miner_data?.already_generated_coins ??
+          '0'
+        );
+        nativeSupply = {
+          available: true,
+          generatedAtomic,
+          generatedNum: atomicUnitsToDecimal(generatedAtomic),
+          kind: 'cumulative_generated',
+          height: liveHeight
+        };
+      } else {
+        nativeSupply = {
+          available: false,
+          kind: 'cumulative_generated',
+          error: 'Native supply is unavailable: daemon does not expose get_miner_data',
+          height: liveHeight
+        };
+      }
       if (liveHeight) return res.json({
         network,
         height: liveHeight,

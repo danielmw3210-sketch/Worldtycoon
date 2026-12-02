@@ -201,6 +201,7 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     transfer: { tx_hash: 'a'.repeat(64) },
     close_wallet: {}
   };
+  const rpcOverrides = new Map();
   let lockCalls = 0;
   const appListeners = {};
   const electron = {
@@ -249,7 +250,14 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
         if (request.method === 'create_wallet') {
           fs.writeFileSync(path.join(walletDir, `${request.params.filename}.keys`), 'keys');
         }
-        return { ok: true, json: async () => ({ result: responses[request.method] }) };
+        const payload = rpcOverrides.has(request.method)
+          ? rpcOverrides.get(request.method)
+          : { result: responses[request.method] };
+        return {
+          ok: true,
+          status: 200,
+          text: async () => typeof payload === 'string' ? payload : JSON.stringify(payload)
+        };
       },
       URL,
       console
@@ -285,6 +293,31 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     assert.equal(opened.name, 'existing');
     const seed = await handlers['numista:get-wallet-seed'](event, 'existing', 'wallet-password');
     assert.equal(seed.recoveryPhrase, recoveryPhrase);
+    const recoverySeed = await handlers['numista:get-recovery-seed'](event, 'existing', 'wallet-password');
+    assert.equal(recoverySeed.recoveryPhrase, recoveryPhrase);
+    rpcOverrides.set('query_key', { key: recoveryPhrase });
+    assert.equal(
+      (await handlers['numista:get-recovery-seed'](event, 'existing', 'wallet-password')).recoveryPhrase,
+      recoveryPhrase
+    );
+    rpcOverrides.set('query_key', JSON.stringify({ result: { key: ` ${recoveryPhrase} ` } }));
+    assert.equal(
+      (await handlers['numista:get-recovery-seed'](event, 'existing', 'wallet-password')).recoveryPhrase,
+      recoveryPhrase
+    );
+    rpcOverrides.set('query_key', 'not valid JSON');
+    await assert.rejects(
+      handlers['numista:get-recovery-seed'](event, 'existing', 'wallet-password'),
+      /Wallet RPC query_key returned invalid JSON/
+    );
+    rpcOverrides.set('query_key', {
+      error: { code: -1, message: 'Wallet is view-only and has no recovery seed.' }
+    });
+    await assert.rejects(
+      handlers['numista:get-recovery-seed'](event, 'existing', 'wallet-password'),
+      /Wallet RPC query_key failed: Wallet is view-only and has no recovery seed/
+    );
+    rpcOverrides.delete('query_key');
     const requests = calls.filter(call => call.request).map(call => call.request);
     assert.ok(requests.some(request => request.method === 'refresh'));
     const createIndex = requests.findIndex(request => request.method === 'create_wallet');
@@ -296,6 +329,15 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
       password: 'wallet-password',
       language: 'English'
     });
+    assert.deepEqual(requests.filter(request => request.method === 'query_key').map(request => request.params), [
+      { key_type: 'mnemonic' },
+      { key_type: 'mnemonic' },
+      { key_type: 'mnemonic' },
+      { key_type: 'mnemonic' },
+      { key_type: 'mnemonic' },
+      { key_type: 'mnemonic' },
+      { key_type: 'mnemonic' }
+    ]);
     const openIndex = requests.findIndex(request => request.method === 'open_wallet');
     assert.deepEqual(requests.slice(openIndex, openIndex + 4).map(request => request.method), [
       'open_wallet', 'refresh', 'get_balance', 'get_address'

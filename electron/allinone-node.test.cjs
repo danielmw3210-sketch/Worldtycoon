@@ -504,7 +504,7 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
     ['numista:open-wallet', 'wallet', 'password'],
     ['numista:create-wallet', 'wallet', 'password'],
     ['numista:get-wallet-status', 'wallet', 'password'],
-    ['numista:get-wallet-seed', 'wallet', 'password'],
+    ['numista:get-recovery-seed', 'wallet', 'password'],
     ['numista:send-num', 'wallet', 'password', rewardAddress, 1]
   ]);
 });

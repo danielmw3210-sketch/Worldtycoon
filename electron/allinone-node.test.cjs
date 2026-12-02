@@ -30,6 +30,33 @@ function createBinaries(root) {
   return binaryDir;
 }
 
+function allInOneBuilderConfig() {
+  const loadedModule = { exports: {} };
+  const configPath = path.join(__dirname, '..', 'electron-builder.allinone.cjs');
+  vm.runInNewContext(fs.readFileSync(configPath, 'utf8'), {
+    require: name => {
+      if (name === 'node:fs') return { existsSync: () => true };
+      if (name === 'node:path') return path;
+      throw new Error(`Unexpected require: ${name}`);
+    },
+    __dirname: path.resolve(__dirname, '..'),
+    module: loadedModule,
+    process: { env: {} },
+    URL
+  });
+  return loadedModule.exports;
+}
+
+test('All-in-One package includes wallet routes and their shared source dependencies', () => {
+  const config = allInOneBuilderConfig();
+  const projectRoot = path.resolve(__dirname, '..');
+
+  assert.ok(fs.existsSync(path.join(projectRoot, 'server/routes/walletRoutes.js')));
+  assert.ok(config.files.includes('server/**/*'));
+  assert.ok(config.files.includes('src/utils/numistaAddress.js'));
+  assert.ok(config.files.includes('src/components/sprites.js'));
+});
+
 test('mining inputs reject invalid addresses and thread counts', () => {
   assertAddress(rewardAddress);
   assert.throws(() => assertAddress('S-not-an-address'), /valid Numista mainnet address/);

@@ -31,6 +31,7 @@ module.exports = {
     '!electron/**/*.test.cjs',
     'server/**/*',
     'src/components/sprites.js',
+    'src/utils/numistaAddress.js',
     '!server/data/**/*.json',
     '!server/data/**/*.sqlite*',
     '!server/data/nftMetadata/**',

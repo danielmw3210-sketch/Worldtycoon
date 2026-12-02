@@ -33,6 +33,7 @@ import { EconomyMethods } from './economyMethods.js';
 import { SettlementMethods } from './settlementMethods.js';
 import { MarketplaceMethods } from './marketplaceMethods.js';
 import { CoinMethods } from './coinMethods.js';
+import { DiplomacyMethods } from './diplomacyMethods.js';
 
 class GameStore {
   constructor() {
@@ -60,6 +61,11 @@ class GameStore {
     this.playerCoinPurses = {};
     this.playerEquipment = {};
     this.battleLog = [];
+    this.guilds = {};
+    this.treaties = [];
+    this.wars = [];
+    this.playerReputation = {};
+    this.playerMarchTimeCreditMs = {};
     this.pendingArmyPayments = new Set();
     this.nativeDepositRetries = new Set();
     this._lastResourceSaveAt = 0;
@@ -197,6 +203,11 @@ class GameStore {
       if (raw.playerCoinPurses && typeof raw.playerCoinPurses === 'object') this.playerCoinPurses = raw.playerCoinPurses;
       if (raw.playerEquipment && typeof raw.playerEquipment === 'object') this.playerEquipment = raw.playerEquipment;
       if (Array.isArray(raw.battleLog)) this.battleLog = raw.battleLog;
+      if (raw.guilds && typeof raw.guilds === 'object') this.guilds = raw.guilds;
+      if (Array.isArray(raw.treaties)) this.treaties = raw.treaties;
+      if (Array.isArray(raw.wars)) this.wars = raw.wars;
+      if (raw.playerReputation && typeof raw.playerReputation === 'object') this.playerReputation = raw.playerReputation;
+      if (raw.playerMarchTimeCreditMs && typeof raw.playerMarchTimeCreditMs === 'object') this.playerMarchTimeCreditMs = raw.playerMarchTimeCreditMs;
       if (Array.isArray(raw.auctions)) this.auctions = raw.auctions;
 
       const byId = new Map(this.plots.map(p => [p.id, p]));
@@ -481,6 +492,11 @@ class GameStore {
         playerCoinPurses: this.playerCoinPurses,
         playerEquipment: this.playerEquipment,
         battleLog: this.battleLog,
+        guilds: this.guilds,
+        treaties: this.treaties,
+        wars: this.wars,
+        playerReputation: this.playerReputation,
+        playerMarchTimeCreditMs: this.playerMarchTimeCreditMs,
         auctions: this.auctions,
         plots: this.plots
           .filter(p => p.isClaimed || p.pendingJobId || p.nftState?.stage !== 'unminted')
@@ -540,6 +556,10 @@ class GameStore {
     const all = [...mintQueue.jobs, ...mintQueue.history];
     let recovered = 0;
     for (const job of all) {
+      if (['guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type) &&
+          !['confirmed', 'reverted', 'failed', 'revert_failed'].includes(job.status) && !job.gameApplied) {
+        chainLedger.restoreLock(job.snapshot?.from || job.username, Number(job.snapshot?.amount) || 0);
+      }
       if (['plot_metal_mint', 'plot_resource_mint'].includes(job.type) && !job.gameApplied &&
           !FAILED_JOB_STATUSES.has(job.status) && job.status !== 'reverted') {
         const plot = this.getPlotById(job.plotId);
@@ -602,6 +622,11 @@ class GameStore {
   }
 
   tickSimulation(elapsedMs = null) {
+    if (!this._diplomacyTickPromise) {
+      this._diplomacyTickPromise = this.tickDiplomacy()
+        .catch(err => console.error('[diplomacy] Tick failed:', err.message))
+        .finally(() => { this._diplomacyTickPromise = null; });
+    }
     const upkeepNow = Date.now();
     this._tickUpkeep(Math.min((elapsedMs ?? (upkeepNow - (this._lastUpkeepAt || upkeepNow))) / 3600000, RESOURCE_OFFLINE_CAP_HOURS));
     this._lastUpkeepAt = upkeepNow;
@@ -644,6 +669,12 @@ class GameStore {
       armies.forEach(army => {
         if (army.status !== 'idle' && army.arrivesAt && Date.parse(army.arrivesAt) <= Date.now()) {
           army.locationPlotId = army.targetPlotId;
+          army.lastArrival = {
+            plotId: army.targetPlotId,
+            arrivedAt: new Date().toISOString(),
+            arrivalBlock: army.arrivalBlock || null,
+            observedBlock: Number(chainAdapter.capabilitiesSnapshot().chainHeight) || null
+          };
           if (army.siegeTarget) this.resolveSiege(army);
           else { army.targetPlotId = null; army.route = []; army.status = 'idle'; army.arrivesAt = null; army.originPlotId = null; army.startedAt = null; army.travelMs = null; }
           militaryChanged = true;
@@ -818,13 +849,14 @@ class GameStore {
           speed: Math.max(1, Math.min(...soldiers.map(s => Number(s.speed) || 1)))
         };
         const transfer = job.steps.find(step => step.key.startsWith('silver_pay_') && !step.compensation);
+        plan.departedBlock = Number(transfer?.confirmedHeight) || Number(chainAdapter.capabilitiesSnapshot().chainHeight) || 0;
         this._startArmyMarch(plan, true, {
           jobId: job.id,
           silverFineGrams: Number(snapshot.silverFineGrams) || 0,
           distanceTiles: Number(snapshot.distanceTiles) || 0,
           txHash: transfer?.txHash || null,
           paidAt: new Date().toISOString()
-        });
+        }, 'siege');
         army.payrollJobId = null;
         army.payrollError = null;
         return;
@@ -1141,7 +1173,7 @@ class GameStore {
         return;
       }
 
-      if (['bank_deposit', 'bank_withdraw', 'auction_bid', 'auction_settlement', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'soldier_recruit', 'title_purchase', 'onramp_purchase'].includes(job.type)) {
+      if (['bank_deposit', 'bank_withdraw', 'auction_bid', 'auction_settlement', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'soldier_recruit', 'title_purchase', 'onramp_purchase', 'guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type)) {
         const amount = Number(job.snapshot?.amount) || 0;
         const from = job.snapshot?.from;
         const to = job.snapshot?.to;
@@ -1164,6 +1196,42 @@ class GameStore {
           height: transfer?.confirmedHeight,
           jobId: job.id
         });
+
+        if (job.type === 'guild_found') {
+          const guild = this.guilds[job.snapshot?.guildId];
+          if (guild) guild.foundingFeeJobId = job.id;
+        } else if (job.type === 'guild_treasury_deposit' || job.type === 'guild_treasury_withdraw') {
+          const guild = this.guilds[job.snapshot?.guildId];
+          if (guild) guild.treasuryNum = Math.max(0, +(
+            Number(guild.treasuryNum || 0) +
+            (job.type === 'guild_treasury_deposit' ? amount : -amount)
+          ).toFixed(6));
+        } else if (job.type === 'treaty_collateral') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          const deposit = treaty?.deposits?.[job.snapshot?.partyKey];
+          if (deposit) deposit.state = 'escrowed';
+        } else if (job.type === 'treaty_settlement') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          const deposit = treaty?.deposits?.[job.snapshot?.partyKey];
+          if (deposit) deposit.state = job.snapshot?.forfeited ? 'forfeited' : 'returned';
+          const guild = this.guilds[job.snapshot?.guildId];
+          if (guild) guild.treasuryNum = +(
+            Number(guild.treasuryNum || 0) + amount
+          ).toFixed(6);
+        } else if (job.type === 'treaty_tribute') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          if (treaty?.tributeState) treaty.tributeState.numState = 'escrowed';
+        } else if (job.type === 'treaty_tribute_settlement') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          if (treaty?.tributeState) treaty.tributeState.numState = 'paid';
+          const guild = this.guilds[job.snapshot?.guildId];
+          if (guild) guild.treasuryNum = +(
+            Number(guild.treasuryNum || 0) + amount
+          ).toFixed(6);
+        } else if (job.type === 'treaty_tribute_refund') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          if (treaty?.tributeState) treaty.tributeState.numState = 'refunded';
+        }
 
         if (job.type === 'bank_deposit' || job.type === 'bank_withdraw') {
           const bank = this._userBank(job.snapshot?.username || from);
@@ -1623,8 +1691,42 @@ class GameStore {
         return;
       }
 
-      if (['bank_deposit', 'bank_withdraw', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'onramp_purchase'].includes(job.type)) {
+      if (['bank_deposit', 'bank_withdraw', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'onramp_purchase', 'guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type)) {
         chainLedger.unlock(job.snapshot?.from, Number(job.snapshot?.amount) || 0);
+        if (job.type === 'guild_found') {
+          delete this.guilds[job.snapshot?.guildId];
+        } else if (job.type === 'treaty_collateral') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          const deposit = treaty?.deposits?.[job.snapshot?.partyKey];
+          if (deposit) deposit.state = 'failed';
+          if (treaty) treaty.status = 'COLLATERAL_FAILED';
+        } else if (job.type === 'treaty_settlement') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          const deposit = treaty?.deposits?.[job.snapshot?.partyKey];
+          if (deposit) deposit.state = 'escrowed';
+        } else if (job.type === 'treaty_tribute') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          if (treaty?.terms?.tribute && treaty.tributeState) {
+            const tribute = treaty.tributeState;
+            const terms = treaty.terms.tribute;
+            tribute.numState = 'failed';
+            const plot = this.getPlotById(terms.sourcePlotId);
+            if (plot && tribute.resourceState === 'locked') {
+              plot.stockpile ||= {};
+              plot.stockpile[terms.resource] = +(
+                Number(plot.stockpile[terms.resource] || 0) + Number(terms.resourceAmount || 0)
+              ).toFixed(6);
+              tribute.resourceState = 'returned';
+            }
+            treaty.status = 'COLLATERAL_FAILED';
+          }
+        } else if (job.type === 'treaty_tribute_settlement') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          if (treaty?.tributeState) treaty.tributeState.numState = 'escrowed';
+        } else if (job.type === 'treaty_tribute_refund') {
+          const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
+          if (treaty?.tributeState) treaty.tributeState.numState = 'escrowed';
+        }
         this.scheduleSave();
         return;
       }
@@ -1644,7 +1746,7 @@ class GameStore {
   }
 }
 
-for (const Mixin of [ResourceMethods, EquipmentMethods, MilitaryMethods, EconomyMethods, SettlementMethods, MarketplaceMethods, CoinMethods]) {
+for (const Mixin of [ResourceMethods, EquipmentMethods, MilitaryMethods, EconomyMethods, SettlementMethods, MarketplaceMethods, CoinMethods, DiplomacyMethods]) {
   for (const name of Object.getOwnPropertyNames(Mixin.prototype)) {
     if (name !== 'constructor') Object.defineProperty(GameStore.prototype, name, Object.getOwnPropertyDescriptor(Mixin.prototype, name));
   }

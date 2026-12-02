@@ -8,6 +8,7 @@ import {
   Gavel, 
   TrendingUp, 
   ShieldCheck, 
+  Shield,
   Coins, 
   Cpu, 
   MapPin, 
@@ -199,6 +200,7 @@ export default function Navbar() {
           {user && <button onClick={() => setActiveModal('coins')} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#161d2a] hover:bg-[#1e2738] border border-yellow-800/50 text-yellow-200 transition-colors"><Coins className="w-3.5 h-3.5" /><span>Coin Vault</span></button>}
           {user && <button onClick={() => setActiveModal('peerage')} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#161d2a] hover:bg-[#1e2738] border border-amber-800/50 text-amber-200 transition-colors"><Landmark className="w-3.5 h-3.5" /><span>Peerage</span></button>}
           {user && <button onClick={() => setActiveModal('castles')} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#161d2a] hover:bg-[#1e2738] border border-red-800/50 text-red-200 transition-colors"><Building2 className="w-3.5 h-3.5" /><span>Castles</span></button>}
+          {user && <button onClick={() => setActiveModal('diplomacy')} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#161d2a] hover:bg-[#1e2738] border border-amber-800/50 text-amber-200 transition-colors"><Shield className="w-3.5 h-3.5" /><span>Guilds / Diplomacy</span></button>}
           {user?.title && <button onClick={() => setActiveModal('army')} className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-red-950/50 hover:bg-red-900/60 border border-red-700/50 text-red-200 transition-colors"><ShieldCheck className="w-3.5 h-3.5" /><span>Army</span></button>}
         </nav>
 

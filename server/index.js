@@ -26,6 +26,7 @@ import { registerExplorerRoutes } from './routes/explorerRoutes.js';
 import { registerOnrampRoutes } from './routes/onrampRoutes.js';
 import { registerDevRoutes } from './routes/devRoutes.js';
 import { registerNetworkRoutes } from './routes/networkRoutes.js';
+import { registerDiplomacyRoutes } from './routes/diplomacyRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -199,6 +200,7 @@ const toPublicPlot = (plot) => ({
   controller: plot.controller || plot.castleOwner || null,
   isClaimed: !!plot.isClaimed,
   owner: plot.owner ? (plot.owner.startsWith('@') ? plot.owner : `@${plot.owner}`) : null,
+  ownerGuild: plot.owner ? gameStore.getGuildBadge(plot.owner) : null,
   rarity: plot.rarity,
   rarityKey: plot.rarityKey,
   rarityName: plot.rarityName,
@@ -225,6 +227,7 @@ const toPublicPlot = (plot) => ({
 registerAccountPlotRoutes(app, { requireSessionUser, toPublicPlot, walletView });
 
 registerPlotArmyRoutes(app, { requireSessionUser, toPublicPlot });
+registerDiplomacyRoutes(app, { requireSessionUser });
 registerChainAssetRoutes(app, { requireSessionUser });
 registerEconomyRoutes(app, { requireSessionUser, toPublicPlot, walletView });
 registerMiningRoutes(app, { getOrCreateReceiveAddress, requireUser });

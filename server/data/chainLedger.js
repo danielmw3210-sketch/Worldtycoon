@@ -120,6 +120,16 @@ class ChainLedger {
     return value;
   }
 
+  restoreLock(username, amount) {
+    const rec = this.ensure(username);
+    const value = round(Number(amount) || 0);
+    if (value <= 0) return 0;
+    rec.locked = round(rec.locked + value);
+    this.syncWallet(username);
+    this.save();
+    return value;
+  }
+
   /** A locked spend was confirmed on-chain: the funds are gone. */
   settleSpend(username, amount) {
     const rec = this.ensure(username);

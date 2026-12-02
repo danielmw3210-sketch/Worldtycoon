@@ -141,6 +141,10 @@ export const CONFIG = {
     }
   },
 
+  GUILDS: {
+    FOUNDING_FEE_NUM: Math.max(0, Number(process.env.NUMISTA_GUILD_FOUNDING_FEE_NUM) || 25)
+  },
+
   BUILDING_TYPES: {
     TOWN_HALL: 'town_hall',
     BANK: 'bank',

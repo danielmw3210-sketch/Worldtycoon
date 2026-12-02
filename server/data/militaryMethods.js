@@ -12,7 +12,7 @@ export class MilitaryMethods {
     const soldiers = this.playerSoldiers[clean] || [];
     const units = { levy: 0, archer: 0, cavalry: 0 };
     soldiers.forEach(s => { if (units[s.type] !== undefined) units[s.type]++; });
-    return { username: clean, peerage: this.playerTitles[clean] || null, unlocked: !!this.playerTitles[clean], units, soldiers, armies: Object.values(this.playerArmies).flat().filter(a => a.owner === clean), coinBalance: Number(this.playerCoinPurses[clean] || 0), battles: this.battleLog.filter(b => b.attacker === clean || b.defender === clean).slice(0, 20) };
+    return { username: clean, peerage: this.playerTitles[clean] || null, unlocked: !!this.playerTitles[clean], units, soldiers, armies: Object.values(this.playerArmies).flat().filter(a => a.owner === clean), coinBalance: Number(this.playerCoinPurses[clean] || 0), marchTimeCreditMs: Number(this.playerMarchTimeCreditMs?.[clean]) || 0, battles: this.battleLog.filter(b => b.attacker === clean || b.defender === clean).slice(0, 20) };
   }
 
   createArmy(username, name, soldierIds = []) {
@@ -39,6 +39,15 @@ export class MilitaryMethods {
     if (siege && !target.isClaimed) throw new Error('You can only attack a claimed plot');
     if (siege && String(target.controller || target.castleOwner || target.owner || '').replace(/^@/, '').toLowerCase() === clean) {
       throw new Error('You cannot attack your own plot');
+    }
+    if (target.isClaimed) {
+      const defender = String(target.controller || target.castleOwner || target.owner || '').replace(/^@/, '').toLowerCase();
+      const attackerParty = this._partyForMember(clean);
+      const defenderParty = defender ? this._partyForMember(defender) : null;
+      if (defender && defender !== TREASURY && defenderParty?.key !== attackerParty.key &&
+          !this.isHostileAllowed(clean, defender, false)) {
+        throw new Error('An active war is required to send a hostile army to this plot');
+      }
     }
 
     const byCell = new Map(this.plots.filter(p => Number.isFinite(Number(p.row)) && Number.isFinite(Number(p.col))).map(p => [`${p.row}:${p.col}`, p]));
@@ -116,18 +125,33 @@ export class MilitaryMethods {
     };
   }
 
-  _startArmyMarch(plan, siege, payroll = null) {
+  _startArmyMarch(plan, siege, payroll = null, mission = null) {
     const { army, from, target, route, distance, speed } = plan;
-    army.originPlotId = from.id; army.startedAt = new Date().toISOString(); army.travelMs = Math.max(15000, distance * 60000 / speed);
-    army.targetPlotId = target.id; army.route = route; army.status = siege ? 'marching_to_siege' : 'marching'; army.siegeTarget = !!siege; army.arrivesAt = new Date(Date.now() + army.travelMs).toISOString();
+    const departedAt = new Date();
+    army.originPlotId = from.id; army.startedAt = departedAt.toISOString(); army.departedAt = departedAt.toISOString();
+    army.travelMs = Math.max(15000, distance * 60000 / speed);
+    const timeCredit = Number(this.playerMarchTimeCreditMs?.[army.owner]) || 0;
+    const usedCredit = Math.min(timeCredit, Math.max(0, army.travelMs - 15000));
+    army.travelMs -= usedCredit;
+    if (usedCredit > 0) this.playerMarchTimeCreditMs[army.owner] = timeCredit - usedCredit;
+    army.marchTimeCreditUsedMs = usedCredit;
+    army.targetPlotId = target.id; army.route = route; army.status = siege ? 'marching_to_siege' : 'marching';
+    army.siegeTarget = !!siege; army.mission = mission || (siege ? 'siege' : 'march');
+    army.departedBlock = Number(plan.departedBlock) || 0;
+    const blockMs = chainAdapter.mode === 'simulate'
+      ? (CONFIG.SIM.BLOCK_MS || 2000)
+      : (CONFIG.NUMISTA.BLOCK_TIME_SECS * 1000);
+    army.arrivalBlock = army.departedBlock + Math.max(1, Math.ceil(army.travelMs / blockMs));
+    army.arrivesAt = new Date(departedAt.getTime() + army.travelMs).toISOString();
     army.pendingDispatch = null;
     if (payroll) army.lastSilverPayroll = payroll;
     this.scheduleSave(); return army;
   }
 
-  async moveArmy(username, armyId, targetPlotId, siege = false) {
+  async moveArmy(username, armyId, targetPlotId, siege = false, mission = null) {
     const plan = this._armyMarchPlan(username, armyId, targetPlotId, siege);
-    if (!siege) return { pending: false, army: this._startArmyMarch(plan, false) };
+    plan.departedBlock = await chainAdapter.getHeight();
+    if (!siege) return { pending: false, army: this._startArmyMarch(plan, false, null, mission) };
     if (this.pendingArmyPayments.has(plan.clean)) throw new Error('A silver payroll payment is already being prepared for this player');
     this.pendingArmyPayments.add(plan.clean);
     try {
@@ -276,7 +300,7 @@ export class MilitaryMethods {
         armor: itemIsUsable(soldier.armor) ? 1 : 0,
         helmet: itemIsUsable(soldier.helmet) ? 1 : 0
       }));
-    const report = { app: 'townforge-numista', schema: 'townforge.numista.battle/v1', sprite: assetSprite('item', 'knight'), battleId, randomSeed, at, attacker, defender, armyId: army.id, plotId: target.id, attackerRoster: soldiers.map(summarizeSoldier), defenderRoster: defendingSoldiers.map(summarizeSoldier), defenderState: { controller: target.controller || target.castleOwner || target.owner || TREASURY, garrison: garrisonBefore, fortificationLevel: target.fortificationLevel || 0, plotHealth: healthBefore, maxHealth: target.maxHealth || (target.isCastle ? 1000 : 100) }, attackerPower, defenderPower: defense, plotHealthBefore: healthBefore, plotDamage: damage, garrisonDamage, casualtyEvents, equipmentWear, captured, isCastle: !!target.isCastle, survivors: attackerSurvivors };
+    const report = { app: 'townforge-numista', schema: 'townforge.numista.battle/v1', sprite: assetSprite('item', 'knight'), battleId, randomSeed, at, attacker, defender, attackerGuild: this.getGuildBadge(attacker), defenderGuild: this.getGuildBadge(defender), armyId: army.id, plotId: target.id, attackerRoster: soldiers.map(summarizeSoldier), defenderRoster: defendingSoldiers.map(summarizeSoldier), defenderState: { controller: target.controller || target.castleOwner || target.owner || TREASURY, garrison: garrisonBefore, fortificationLevel: target.fortificationLevel || 0, plotHealth: healthBefore, maxHealth: target.maxHealth || (target.isCastle ? 1000 : 100) }, attackerPower, defenderPower: defense, plotHealthBefore: healthBefore, plotDamage: damage, garrisonDamage, casualtyEvents, equipmentWear, captured, isCastle: !!target.isCastle, survivors: attackerSurvivors };
     const assetId = sha256Hex(`townforge-numista:battle:v1:${battleId}`);
     const hash = metadataHash(report);
     let registrationSteps = [];
@@ -318,10 +342,16 @@ export class MilitaryMethods {
     if (!['marching', 'marching_to_siege', 'besieging'].includes(army.status)) {
       throw new Error('Only a marching or besieging army can be recalled');
     }
+    const elapsed = Math.max(0, Date.now() - Date.parse(army.departedAt || army.startedAt || Date.now()));
+    const progress = army.travelMs ? Math.max(0, Math.min(1, elapsed / army.travelMs)) : 0;
+    const refundedMarchMs = Math.round(Math.max(0, Number(army.travelMs || 0) - elapsed));
+    this.playerMarchTimeCreditMs ||= {};
+    this.playerMarchTimeCreditMs[clean] = (Number(this.playerMarchTimeCreditMs[clean]) || 0) + refundedMarchMs;
     const target = this.getPlotById(army.targetPlotId);
     if (target?.siege?.armyId === army.id) target.siege = null;
     if (army.status !== 'besieging') army.locationPlotId = army.originPlotId || army.locationPlotId;
     Object.assign(army, { status: 'idle', targetPlotId: null, route: [], siegeTarget: false, arrivesAt: null, originPlotId: null, startedAt: null, travelMs: null });
+    army.lastRecall = { at: new Date().toISOString(), progress, refundedMarchMs, totalCreditMs: this.playerMarchTimeCreditMs[clean] };
     this.scheduleSave();
     return army;
   }
@@ -423,6 +453,36 @@ export class MilitaryMethods {
     const mint = job.steps.find(step => step.key === 'mint' && !step.compensation);
     const result = { ...report, assetId: job.assetId, txHash: mint?.txHash || null, blockHeight: mint?.confirmedHeight || null, confirmations: job.requiredConfirmations, chainStatus: 'confirmed', casualties: (report.casualtyEvents || []).filter(e => e.killed).length };
     this.battleLog.unshift(result); this.battleLog = this.battleLog.slice(0, 500);
+    const attackerParty = this._partyForMember(report.attacker);
+    const defenderParty = this._partyForMember(report.defender);
+    const war = this.wars.find(item => item.status === 'ACTIVE' &&
+      ((item.attacker.key === attackerParty.key && item.defender.key === defenderParty.key) ||
+       (item.defender.key === attackerParty.key && item.attacker.key === defenderParty.key)));
+    if (war) {
+      const attackScore = war.attacker.key === attackerParty.key ? war.score.attacker : war.score.defender;
+      const defenseScore = war.attacker.key === defenderParty.key ? war.score.attacker : war.score.defender;
+      const capturedByAttacker = !!report.captured;
+      if (capturedByAttacker) {
+        attackScore.battlesWon += 1;
+        attackScore.plotsCaptured += 1;
+      } else {
+        defenseScore.battlesWon += 1;
+      }
+      attackScore.troopsDefeated += (report.casualtyEvents || []).filter(event => event.side === 'defender' && event.killed).length;
+      defenseScore.troopsDefeated += (report.casualtyEvents || []).filter(event => event.side === 'attacker' && event.killed).length;
+    }
+    for (const treaty of this.treaties) {
+      if (treaty.type !== 'joint_attack' || treaty.status !== 'ACTIVE' ||
+          Number(result.blockHeight || 0) > Number(treaty.expiryBlockHeight) ||
+          treaty.terms?.target?.key !== defenderParty.key ||
+          !treaty.parties.some(party => party.key === attackerParty.key)) continue;
+      if (!treaty.fulfilledBy.includes(attackerParty.key)) treaty.fulfilledBy.push(attackerParty.key);
+      if (treaty.parties.every(party => treaty.fulfilledBy.includes(party.key))) {
+        treaty.status = 'FULFILLED';
+        treaty.settledAtBlock = Number(result.blockHeight) || Number(chainAdapter.capabilitiesSnapshot().chainHeight) || 0;
+        this._releaseTreatyDeposits(treaty);
+      }
+    }
     army.pendingBattleId = null; army.locationPlotId = plot.id; army.originPlotId = null; army.startedAt = null; army.travelMs = null;
     if (report.captured && army.soldierIds.length) {
       plot.controller = report.attacker;

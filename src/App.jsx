@@ -28,6 +28,7 @@ import DesktopNodeDashboard from './components/DesktopNodeDashboard';
 import DesktopMiningPanel from './components/DesktopMiningPanel';
 import DesktopWalletPanel from './components/DesktopWalletPanel';
 import DesktopExplorerPanel from './components/DesktopExplorerPanel';
+import DiplomacyModal from './components/DiplomacyModal';
 
 export default function App() {
   const { user, activeModal, setActiveModal, loading } = useGame();
@@ -93,6 +94,7 @@ export default function App() {
         {activeModal === 'soldiers' && <SoldierModal />}
         {activeModal === 'resources' && <ResourceManagementModal />}
         {activeModal === 'admin' && <AdminModal />}
+        {activeModal === 'diplomacy' && <DiplomacyModal />}
         <TransactionToast />
       </div>
 

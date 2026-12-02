@@ -83,6 +83,19 @@ async function waitForJob(jobId, predicate, timeoutMs = 60000, user = 'danie') {
   throw new Error(`Timed out waiting for job ${jobId}; last=${JSON.stringify(last)}`);
 }
 
+async function waitForTreatySettlement(treatyId, user = 'danie', timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  let treaty = null;
+  while (Date.now() < deadline) {
+    const response = await api('/api/treaties', { user });
+    treaty = response.json?.treaties?.find(item => item.id === treatyId) || null;
+    if (treaty && Object.values(treaty.deposits || {}).every(item =>
+      ['returned', 'forfeited', 'locked'].includes(item.state))) return treaty;
+    await sleep(250);
+  }
+  throw new Error(`Timed out settling treaty collateral ${treatyId}: ${JSON.stringify(treaty?.deposits)}`);
+}
+
 async function main() {
   fs.copyFileSync(path.join(ROOT, 'server/data/users.json'), path.join(TEMP, 'users.json'));
   const mainnetProbeScript = `
@@ -425,6 +438,12 @@ async function main() {
     /* ---- 2. unique names ---- */
     const plotsRes = await api('/api/plots');
     const plots = plotsRes.json.plots;
+    const leaderboard = await api('/api/leaderboard');
+    check('leaderboard includes guild badge and scoring fields',
+      leaderboard.status === 200 && Array.isArray(leaderboard.json?.players) &&
+      leaderboard.json.players.every(player =>
+        Number.isFinite(player.plots) && Number.isFinite(player.castles) &&
+        Number.isFinite(player.troops) && (player.guild === null || typeof player.guild?.tag === 'string')));
     check('3,500 plots', plots.length === 3500, String(plots.length));
     const names = plots.map(p => String(p.name || '').trim().toLowerCase());
     check('every plot has a name', names.every(Boolean));
@@ -463,6 +482,131 @@ async function main() {
 
     const startBalance = (await api('/api/auth/me', { user: 'danie' })).json.wallet.balance;
     check('admin has simulated genesis balance', startBalance > 50, String(startBalance));
+
+    const peaceProposal = await api('/api/treaties', {
+      method: 'POST', user: 'danie',
+      body: { type: 'peace', partyB: { type: 'player', id: 'mercantile' }, durationBlocks: 720, proposerDeposit: 0.5 }
+    });
+    check('peace treaty proposal reserves collateral and records block window',
+      peaceProposal.status === 200 && peaceProposal.json?.treaty?.expiryBlockHeight - peaceProposal.json?.treaty?.startBlockHeight === 720);
+    await waitForJob(peaceProposal.json.treaty.deposits['player:danie'].jobId, j => ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const peaceSign = await api(`/api/treaties/${peaceProposal.json?.treaty?.id}/accept`, {
+      method: 'POST', user: 'mercantile', body: { collateralNum: 0.5 }
+    });
+    check('counterparty signs treaty and receives canonical chain anchor',
+      peaceSign.status === 200 && /^[a-f0-9]{64}$/.test(peaceSign.json?.treaty?.canonicalHash || '') &&
+      /^[a-f0-9]{64}$/.test(peaceSign.json?.treaty?.anchor?.txHash || ''));
+    await waitForJob(peaceSign.json.treaty.deposits['player:mercantile'].jobId, j => ['confirmed', 'failed', 'reverted'].includes(j.status), 30000, 'mercantile');
+    const blockedWar = await api('/api/wars', {
+      method: 'POST', user: 'danie', body: { defender: { type: 'player', id: 'mercantile' } }
+    });
+    check('active Peace Treaty blocks war unless forfeiture is confirmed', blockedWar.status === 400);
+    const wrongForfeitWar = await api('/api/wars', {
+      method: 'POST', user: 'danie',
+      body: { defender: { type: 'player', id: 'mercantile' }, breakTreaty: true, confirmedForfeitNum: 0.1 }
+    });
+    check('war break requires confirmation of the exact collateral forfeiture',
+      wrongForfeitWar.status === 400);
+    const breachedWar = await api('/api/wars', {
+      method: 'POST', user: 'danie',
+      body: {
+        defender: { type: 'player', id: 'mercantile' },
+        breakTreaty: true, confirmedForfeitNum: 0.5
+      }
+    });
+    check('breaking Peace Treaty declares war and forfeits attacker collateral',
+      breachedWar.status === 200 && breachedWar.json?.breachedTreaties?.includes(peaceProposal.json?.treaty?.id));
+    const brokenPeace = await waitForTreatySettlement(peaceProposal.json?.treaty?.id);
+    check('breached Peace Treaty pays the victim and records breach state',
+      brokenPeace?.status === 'BREACHED' &&
+      brokenPeace.deposits?.['player:danie']?.state === 'forfeited' &&
+      brokenPeace.deposits?.['player:mercantile']?.state === 'returned');
+
+    const foundedGuild = await api('/api/guilds', {
+      method: 'POST', user: 'danie',
+      body: { name: 'Northstar Company', tag: 'NSC', color: '#22aaff', description: 'Northern alliance' }
+    });
+    check('guild creation charges configured founding fee and installs Leader role',
+      foundedGuild.status === 200 && foundedGuild.json?.guild?.members?.[0]?.role === 'Leader' &&
+      foundedGuild.json?.foundingFee === 25);
+    await waitForJob(foundedGuild.json.foundingJob.id, j => ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const guildId = foundedGuild.json?.guild?.id;
+    const invited = await api(`/api/guilds/${guildId}/invite`, {
+      method: 'POST', user: 'danie', body: { targetUsername: 'mercantile' }
+    });
+    const joined = await api(`/api/guilds/${guildId}/join`, { method: 'POST', user: 'mercantile' });
+    check('guild invitation and join create Member role', invited.status === 200 && joined.status === 200,
+      `invite=${invited.status} ${invited.text} join=${joined.status} ${joined.text}`);
+    await api(`/api/guilds/${guildId}/leave`, { method: 'POST', user: 'mercantile' });
+    const treasuryContribution = await api(`/api/guilds/${guildId}/treasury/deposit`, {
+      method: 'POST', user: 'danie', body: { amount: 1 }
+    });
+    await waitForJob(treasuryContribution.json?.job?.id, j => ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const guildTreasuryAfterDeposit = await api(`/api/guilds/${guildId}`);
+    check('guild treasury accepts NUM and power includes aggregate plots/troops',
+      treasuryContribution.status === 200 && guildTreasuryAfterDeposit.json?.guild?.power?.treasuryNum === 1 &&
+      Number.isFinite(guildTreasuryAfterDeposit.json.guild.power.plots));
+
+    const jointTargetSignup = await api('/api/auth/wallet-register', { method: 'POST', body: {} });
+    const jointTreaty = await api('/api/treaties', {
+      method: 'POST', user: 'danie',
+      body: {
+        type: 'joint_attack', partyA: { type: 'guild', id: guildId },
+        partyB: { type: 'player', id: 'mercantile' }, target: { type: 'player', id: jointTargetSignup.json?.username },
+        durationBlocks: 720, proposerDeposit: 0.1
+      }
+    });
+    if (!jointTreaty.json?.treaty) {
+      throw new Error(`Joint Attack Treaty proposal failed: ${jointTreaty.json?.error || jointTreaty.text}`);
+    }
+    await waitForJob(jointTreaty.json.treaty.deposits[`guild:${guildId}`].jobId, j => ['confirmed', 'failed', 'reverted'].includes(j.status));
+    const jointSign = await api(`/api/treaties/${jointTreaty.json?.treaty?.id}/accept`, {
+      method: 'POST', user: 'mercantile', body: { collateralNum: 0.1 }
+    });
+    check('Joint Attack Treaty gets both parties collateral and hash anchor',
+      jointTreaty.status === 200 && jointSign.status === 200 && jointSign.json?.treaty?.anchor?.assetId);
+    await waitForJob(jointSign.json.treaty.deposits['player:mercantile'].jobId, j => ['confirmed', 'failed', 'reverted'].includes(j.status), 30000, 'mercantile');
+    await api('/api/dev/sim/mine', { method: 'POST', user: 'danie', body: { blocks: 721 } });
+    const settledJoint = await waitForTreatySettlement(jointTreaty.json?.treaty?.id);
+    check('unfulfilled Joint Attack Treaty expires and slashes the failed party deposit',
+      settledJoint?.status === 'BREACHED' &&
+      Object.values(settledJoint.deposits || {}).some(item => item.state === 'forfeited'));
+    const guildWar = await api('/api/wars', {
+      method: 'POST', user: 'danie',
+      body: { attacker: { type: 'guild', id: guildId }, defender: { type: 'player', id: 'mercantile' } }
+    });
+    check('guild Leader declares war on a solo player', guildWar.status === 200 && guildWar.json?.war?.status === 'ACTIVE');
+
+    const tradeTreaty = await api('/api/treaties', {
+      method: 'POST', user: 'danie',
+      body: {
+        type: 'trade_tribute', partyA: { type: 'guild', id: guildId },
+        partyB: { type: 'player', id: 'mercantile' }, durationBlocks: 720,
+        proposerDeposit: 0.1, tribute: { numAmount: 0.25 }
+      }
+    });
+    if (!tradeTreaty.json?.treaty) {
+      throw new Error(`Trade / Tribute Treaty proposal failed: ${tradeTreaty.json?.error || tradeTreaty.text}`);
+    }
+    await waitForJob(tradeTreaty.json?.treaty?.deposits?.[`guild:${guildId}`]?.jobId,
+      job => ['confirmed', 'failed', 'reverted'].includes(job.status));
+    await waitForJob(tradeTreaty.json?.treaty?.tributeState?.numJobId,
+      job => ['confirmed', 'failed', 'reverted'].includes(job.status));
+    const tradeSign = await api(`/api/treaties/${tradeTreaty.json?.treaty?.id}/accept`, {
+      method: 'POST', user: 'mercantile', body: { collateralNum: 0.1 }
+    });
+    await waitForJob(tradeSign.json?.treaty?.deposits?.['player:mercantile']?.jobId,
+      job => ['confirmed', 'failed', 'reverted'].includes(job.status), 30000, 'mercantile');
+    const mercantileBeforeTribute = Number((await api('/api/auth/me', { user: 'mercantile' })).json.wallet.balance);
+    await api('/api/dev/sim/mine', { method: 'POST', user: 'danie', body: { blocks: 721 } });
+    const settledTrade = await waitForTreatySettlement(tradeTreaty.json?.treaty?.id);
+    await waitForJob(settledTrade?.tributeState?.numSettlementJobId,
+      job => ['confirmed', 'failed', 'reverted'].includes(job.status));
+    const mercantileAfterTribute = Number((await api('/api/auth/me', { user: 'mercantile' })).json.wallet.balance);
+    check('trade treaty holds and pays scheduled NUM tribute at expiry',
+      tradeTreaty.status === 200 && tradeSign.status === 200 &&
+      settledTrade?.status === 'FULFILLED' && settledTrade?.tributeState?.numState === 'paid' &&
+      mercantileAfterTribute >= mercantileBeforeTribute + 0.25);
 
     const signup = await api('/api/auth/wallet-register', { method: 'POST', body: {} });
     const journeyUser = signup.json?.username;
@@ -559,8 +703,13 @@ async function main() {
     );
     check('found claimable common plot', !!target, target?.id);
 
+    const balanceBeforeClaim = (await api('/api/auth/me', { user: 'danie' })).json.wallet.balance;
     const claim = await api(`/api/plots/${target.id}/claim`, { method: 'POST', user: 'danie', body: {} });
     check('claim accepted', claim.status === 200 && claim.json?.pending === true, claim.json?.message || claim.text);
+    const balanceAfterClaimSubmission = (await api('/api/auth/me', { user: 'danie' })).json.wallet.balance;
+    check('claim price reserved exactly once at submission',
+      Math.abs((balanceBeforeClaim - balanceAfterClaimSubmission) - target.price) < 0.01,
+      `${balanceBeforeClaim} → ${balanceAfterClaimSubmission} (price ${target.price})`);
     check('claim reports 10-block queue', claim.json?.job?.requiredConfirmations === 10);
     check('job status requires authentication',
       (await api(`/api/jobs/${claim.json.job.id}`)).status === 401);
@@ -585,6 +734,8 @@ async function main() {
 
     const afterClaim = await api(`/api/plots/${target.id}`);
     check('plot shows on-chain deed', afterClaim.json.plot.nftState?.stage === 'onchain', afterClaim.json.plot.nftState?.stage);
+    check('claimed plot public view includes its owner guild badge',
+      afterClaim.json.plot.ownerGuild?.tag === 'NSC');
     check('deed has real tx hash', /^[a-f0-9]{64}$/.test(afterClaim.json.plot.nftState?.txHash || ''), afterClaim.json.plot.nftState?.txHash);
     check('deed confirmed at 10 confirmations', afterClaim.json.plot.nftState?.confirmations === 10);
     const beforeFreeWood = Number(afterClaim.json.plot.stockpile.wood);
@@ -600,10 +751,6 @@ async function main() {
     const meta = await api(`/api/deeds/${afterClaim.json.plot.nftState.assetId}/metadata`);
     check('deed metadata served', meta.status === 200 && meta.json?.verified === true);
     check('deed metadata matches plot', meta.json?.metadata?.plotId === target.id && meta.json?.metadata?.name === target.name);
-
-    const afterBalance = (await api('/api/auth/me', { user: 'danie' })).json.wallet.balance;
-    check('claim price debited', Math.abs((startBalance - afterBalance) - target.price) < 0.01,
-      `${startBalance} → ${afterBalance} (price ${target.price})`);
 
     /* ---- 4. upgrade ---- */
     const upgrade = await api(`/api/plots/${target.id}/upgrade`, { method: 'POST', user: 'danie', body: {} });
@@ -832,6 +979,13 @@ async function main() {
       Number(paidAssetBalance.json?.balanceUnits) === Number(metalBalance.json?.balanceUnits) - 10);
     const marchingArmy = (await api('/api/army', { user: 'danie' })).json?.army?.armies?.find(a => a.id === armyId);
     check('army begins marching only after payroll confirms', marchingArmy?.status === 'marching_to_siege');
+    const publicMarches = await api('/api/army/marches');
+    const marchingRecord = publicMarches.json?.marches?.find(army => army.id === armyId);
+    check('public map API exposes persisted army route, block window, mission and guild badge',
+      !!marchingRecord?.originPlotId && !!marchingRecord?.targetPlotId &&
+      !!marchingRecord?.departedAt && Number(marchingRecord?.departedBlock) > 0 &&
+      Number(marchingRecord?.arrivalBlock) > Number(marchingRecord?.departedBlock) &&
+      marchingRecord?.mission === 'siege' && marchingRecord?.guild?.tag === 'NSC');
     await api('/api/dev/sim/tick', { method: 'POST', user: 'danie', body: { ticks: 480 } });
     const woodBuilding = await api(`/api/plots/${target.id}/build`, {
       method: 'POST', user: 'danie', body: { structureType: 'woodcutter' }
@@ -1207,6 +1361,13 @@ async function main() {
       journeyArmy.status === 200 && journeyArmy.json?.army?.soldierIds?.length === 20,
       journeyArmy.json?.error || '');
 
+    const journeyWar = await api('/api/wars', {
+      method: 'POST', user: journeyUser,
+      body: { defender: { type: 'player', id: 'mercantile' } }
+    });
+    check('journey attacker declares war before a hostile march',
+      journeyWar.status === 200 && journeyWar.json?.war?.status === 'ACTIVE',
+      journeyWar.json?.error || '');
     const journeyEstimate = await api(
       `/api/army/${journeyArmy.json.army.id}/march-estimate?targetPlotId=${journeyEnemy.id}`,
       { user: journeyUser }
@@ -1250,6 +1411,22 @@ async function main() {
     const battleAsset = await api(`/api/assets/${conquest.assetId}`);
     check('confirmed battle report is recorded as an on-chain asset',
       battleAsset.status === 200 && battleAsset.json?.asset?.assetType === 'collectible');
+    const arrivedArmy = (await api('/api/army', { user: journeyUser })).json?.army?.armies?.find(item => item.id === journeyArmy.json.army.id);
+    check('march arrival persists the target plot and blockchain arrival window',
+      arrivedArmy?.lastArrival?.plotId === journeyEnemy.id &&
+      Number(arrivedArmy?.lastArrival?.arrivalBlock) > 0);
+    const returnMarch = await api(`/api/army/${journeyArmy.json.army.id}/move`, {
+      method: 'POST', user: journeyUser,
+      body: { targetPlotId: journeyHome.id, mission: 'march' }
+    });
+    check('friendly army can march back to an owned plot',
+      returnMarch.status === 200 && returnMarch.json?.army?.status === 'marching');
+    const recalled = await api(`/api/army/${journeyArmy.json.army.id}/recall`, {
+      method: 'POST', user: journeyUser
+    });
+    check('early recall refunds unused march time into the player credit',
+      recalled.status === 200 && recalled.json?.army?.lastRecall?.refundedMarchMs > 0 &&
+      recalled.json?.army?.lastRecall?.totalCreditMs > 0);
 
     console.log(`\nAll ${results.length} checks passed.`);
   } finally {

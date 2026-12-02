@@ -283,7 +283,7 @@ export default function MapView() {
       L.marker(plot.coords, {
         icon: L.divIcon({
           className: 'plot-label-icon',
-          html: `<span>${plot.label}</span>`,
+          html: `<span>${escapeMapText(plot.label)}${plot.ownerGuild ? ` <b style="color:${escapeMapText(plot.ownerGuild.color)}">[${escapeMapText(plot.ownerGuild.tag)}]</b>` : ''}</span>`,
           iconSize: [44, 14],
           iconAnchor: [22, 7]
         }),
@@ -350,30 +350,60 @@ export default function MapView() {
 
   useEffect(() => {
     const layer = armyLayerRef.current;
-    if (!layer || !user?.token) { layer?.clearLayers(); return; }
+    if (!layer) return;
     let alive = true;
     const drawArmies = async () => {
       try {
-        const response = await fetch('/api/army', { headers: { Authorization: `Bearer ${user.token}` } });
+        const response = await fetch('/api/army/marches');
         if (!response.ok) return;
         const data = await response.json();
         if (!alive || !armyLayerRef.current) return;
         armyLayerRef.current.clearLayers();
-        for (const army of data.army?.armies || []) {
-          const target = plots.find(p => p.id === army.targetPlotId);
-          const origin = plots.find(p => p.id === (army.originPlotId || army.locationPlotId));
-          const destination = target || origin;
-          if (!destination?.coords) continue;
-          let position = destination.coords;
-          if (target?.coords && origin?.coords && army.startedAt && army.travelMs) {
-            const progress = Math.max(0, Math.min(1, (Date.now() - Date.parse(army.startedAt)) / army.travelMs));
-            const routePoints = [origin, ...(army.route || []).map(id => plots.find(p => p.id === id)).filter(Boolean)].map(p => p.coords).filter(Boolean);
-            const scaled = progress * Math.max(1, routePoints.length - 1), segment = Math.min(routePoints.length - 2, Math.floor(scaled)), t = Math.max(0, scaled - segment);
-            if (routePoints.length > 1) position = [routePoints[segment][0] + (routePoints[segment + 1][0] - routePoints[segment][0]) * t, routePoints[segment][1] + (routePoints[segment + 1][1] - routePoints[segment][1]) * t];
-            L.polyline(routePoints.length > 1 ? routePoints : [origin.coords, target.coords], { color: '#fb7185', weight: 2, dashArray: '5 7', opacity: 0.8 }).addTo(armyLayerRef.current);
-          }
-          const icon = L.divIcon({ className: 'army-map-icon', html: `<span title="${String(army.name).replace(/[<>"&]/g, '')}" style="display:grid;place-items:center;width:27px;height:27px;border:2px solid #fecaca;border-radius:50%;background:#991b1b;color:white;font-size:15px;box-shadow:0 0 12px #ef4444aa">⚔</span>`, iconSize: [27, 27], iconAnchor: [13, 13] });
-          L.marker(position, { icon, keyboard: false }).bindTooltip(`${army.name} · ${army.status}`).addTo(armyLayerRef.current);
+        for (const army of data.marches || []) {
+          const origin = army.originCoords || plots.find(plot => plot.id === army.originPlotId)?.coords;
+          const target = army.targetCoords || plots.find(plot => plot.id === army.targetPlotId)?.coords;
+          if (!origin || !target) continue;
+          const routePoints = [origin, ...(army.route || []).map(id => plots.find(plot => plot.id === id)?.coords).filter(Boolean)];
+          if (routePoints.length < 2 || routePoints[routePoints.length - 1] !== target) routePoints.push(target);
+          const departed = Date.parse(army.departedAt || 0);
+          const arrived = Date.parse(army.arrivesAt || 0);
+          const progress = arrived > departed
+            ? Math.max(0, Math.min(1, (Date.now() - departed) / (arrived - departed)))
+            : 0;
+          const scaled = progress * (routePoints.length - 1);
+          const segment = Math.min(routePoints.length - 2, Math.floor(scaled));
+          const t = Math.max(0, scaled - segment);
+          const position = [
+            routePoints[segment][0] + (routePoints[segment + 1][0] - routePoints[segment][0]) * t,
+            routePoints[segment][1] + (routePoints[segment + 1][1] - routePoints[segment][1]) * t
+          ];
+          const hostile = ['raid', 'siege'].includes(army.mission);
+          const composition = Object.entries(army.troopComposition || {})
+            .map(([type, count]) => `${count} ${type}`).join(', ') || 'Unknown';
+          L.polyline(routePoints, { color: hostile ? '#fb7185' : '#38bdf8', weight: 2, dashArray: '5 7', opacity: 0.85 }).addTo(armyLayerRef.current);
+          const ownerLabel = `${army.guild?.tag ? `[${escapeMapText(army.guild.tag)}] ` : ''}@${escapeMapText(army.owner)}`;
+          const eta = Math.max(0, arrived - Date.now());
+          const etaText = `${Math.floor(eta / 60000)}m ${Math.floor((eta % 60000) / 1000)}s`;
+          const popup = `<div style="min-width:190px"><b>${ownerLabel}</b><div>${escapeMapText(army.name)} · ${Number(army.troopCount) || 0} troops (${escapeMapText(composition)})</div><div>Mission: ${escapeMapText(army.mission)} · ETA ${etaText}</div><div>Block ${Number(army.departedBlock) || '—'} → ${Number(army.arrivalBlock) || '—'}</div>${user?.username === army.owner ? `<button data-recall="${escapeMapText(army.id)}" style="margin-top:7px;padding:4px 8px;border:1px solid #ef4444;border-radius:6px;background:#7f1d1d;color:white">Recall / Retreat</button>` : ''}</div>`;
+          const icon = L.divIcon({ className: 'army-map-icon', html: `<span title="${escapeMapText(army.name)}" style="display:grid;place-items:center;width:30px;height:30px;border:2px solid ${hostile ? '#fecaca' : '#bae6fd'};border-radius:50%;background:${hostile ? '#991b1b' : '#075985'};color:white;font-size:15px;box-shadow:0 0 12px ${hostile ? '#ef4444aa' : '#38bdf8aa'}">⚔</span>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+          L.marker(position, { icon, keyboard: false })
+            .bindTooltip(`${army.guild?.tag ? `[${army.guild.tag}] ` : ''}@${army.owner} · ${army.mission}`)
+            .bindPopup(popup)
+            .on('popupopen', event => {
+              const button = event.popup.getElement()?.querySelector('[data-recall]');
+              button?.addEventListener('click', async () => {
+                if (!user?.token) return;
+                const result = await fetch(`/api/army/${encodeURIComponent(army.id)}/recall`, {
+                  method: 'POST', headers: { Authorization: `Bearer ${user.token}` }
+                });
+                if (result.ok) {
+                  const data = await result.json();
+                  const creditMs = Number(data.army?.lastRecall?.refundedMarchMs) || 0;
+                  event.popup.setContent(`Army recalled · ${Math.floor(creditMs / 1000)}s of unused march time credited.`);
+                }
+              }, { once: true });
+            })
+            .addTo(armyLayerRef.current);
         }
         for (const plot of plots) {
           if (!plot.siege || !plot.coords) continue;
@@ -385,9 +415,9 @@ export default function MapView() {
       } catch { /* movement markers are best-effort while the backend is offline */ }
     };
     drawArmies();
-    const timer = setInterval(drawArmies, 5000);
+    const timer = setInterval(drawArmies, 1500);
     return () => { alive = false; clearInterval(timer); };
-  }, [user?.token, plots]);
+  }, [user?.token, user?.username, plots]);
 
   const tabs = [
     { id: 'ALL', label: 'All', count: counts.ALL },
@@ -538,7 +568,7 @@ export default function MapView() {
             <span className="text-slate-400">Ownership:</span>
             <span className="font-semibold text-cyan-300 font-mono">
               {selectedPlot.isClaimed
-                ? (selectedPlot.owner || 'Claimed')
+                ? `${selectedPlot.ownerGuild ? `[${selectedPlot.ownerGuild.tag}] ` : ''}${selectedPlot.owner || 'Claimed'}`
                 : 'Unclaimed'}
             </span>
           </div>

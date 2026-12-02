@@ -8,6 +8,15 @@ async function testAll() {
   const dataPlots = await resPlots.json();
   console.log(`✓ Total UK plots available: ${dataPlots.plots.length} (Expanded across England, Scotland, Wales, NI)`);
   console.log(`✓ Sample plot: ${dataPlots.plots[0].id} - ${dataPlots.plots[0].name} (Owner: ${dataPlots.plots[0].owner})`);
+  const [guildData, leaderboardData, marchData] = await Promise.all([
+    fetch('http://127.0.0.1:3001/api/guilds').then(response => response.json()),
+    fetch('http://127.0.0.1:3001/api/leaderboard').then(response => response.json()),
+    fetch('http://127.0.0.1:3001/api/army/marches').then(response => response.json())
+  ]);
+  if (!Array.isArray(guildData.guilds) || !Array.isArray(leaderboardData.players) || !Array.isArray(marchData.marches)) {
+    throw new Error('Guild, leaderboard, or marching-army API returned an invalid response');
+  }
+  console.log(`✓ Guilds, tagged leaderboard, and live army-march endpoints are available`);
 
   console.log('\n=== TEST 2: User Registration & Numista Cryptonote Wallet Generation ===');
   const testUsername = "lordkelvin_" + Date.now().toString(36);

@@ -24,6 +24,16 @@ Numista mainnet asset and wallet RPCs, with separate simulation and testnet mode
 - **Forge and armies:** Build a Settlement Forge, craft bronze and iron weapons
   or armor, equip soldiers, recruit troops, form armies, and march or siege.
   Army marches and attacks use a distance-based silver payroll.
+- **Guilds and diplomacy:** Found guilds with configurable NUM fees, manage
+  member roles and a shared treasury, and view guild power and player badges.
+  Peace, joint-attack, and trade/tribute treaties use block-height deadlines,
+  NUM collateral, and a canonical hash anchored through the chain adapter.
+  Joint-attack completion is recorded from confirmed battle reports; missed
+  deadlines and peace breaches settle collateral automatically.
+- **Wars and marching armies:** Declare player or guild wars, resolve them by
+  peace or surrender, and track battle score. The UK map shows animated army
+  routes, mission and ETA; recalling an army credits unused march time for a
+  later movement.
 - **Game artwork:** Claimed settlements appear on the map from zoom level 6;
   zoom in to see additional buildings. Settlement, resource, troop, equipment,
   and metal artwork also appears in their respective panels. Artwork is bundled
@@ -197,9 +207,11 @@ RPC details. Its testnet scripts and ports are not mainnet configuration.
 | `npm start` | Start the Express server |
 | `npm run test:simulated-e2e` | Run the simulated signup-to-conquest and regression suite |
 
-There is no `npm test` script configured. The integration suite starts its own
-test server and exercises claims, upgrades through level 10, resources,
-owner-issued metal assets, equipment, army actions, and transaction rollback.
+There is no `npm test` script configured. The simulated integration suite
+starts its own test server and exercises guilds, collateralized treaty
+settlement and breach, war declarations, marching and recall, as well as
+claims, upgrades through level 10, resources, owner-issued metal assets,
+equipment, and transaction rollback.
 
 ## Configuration
 
@@ -347,6 +359,8 @@ The frontend uses the Express API under `/api`. Main route groups include:
 - `/api/auth/*`, `/api/account/*`, `/api/wallet/*`
 - `/api/plots`, `/api/plots/:id/*`, `/api/deeds/*`, `/api/assets/*`
 - `/api/army/*`, `/api/soldiers/*`, `/api/castles/*`, `/api/battles/*`
+- `/api/guilds/*`, `/api/treaties/*`, `/api/wars/*`, `/api/leaderboard`
+- `/api/army/marches` (public active-march map data)
 - `/api/bank/*`, `/api/auctions/*`, `/api/stocks/*`, `/api/mints/*`
 - `/api/mining/*`, `/api/explorer/*`, `/api/network/*`
 

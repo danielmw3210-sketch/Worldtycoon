@@ -82,7 +82,11 @@ app.post('/api/army/:id/move', async (req, res) => {
   try {
     const username = requireSessionUser(req, res);
     if (!username) return;
-    const result = await gameStore.moveArmy(username, req.params.id, req.body?.targetPlotId, !!req.body?.siege);
+    const mission = req.body?.mission || (req.body?.siege ? 'siege' : 'march');
+    if (!['march', 'raid', 'siege', 'reinforce'].includes(mission)) {
+      return res.status(400).json({ error: 'Mission must be march, raid, siege, or reinforce' });
+    }
+    const result = await gameStore.moveArmy(username, req.params.id, req.body?.targetPlotId, mission === 'siege', mission);
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(400).json({ error: err.message });

@@ -285,6 +285,8 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     assert.equal(status.blocks_to_unlock, 60);
     const sent = await handlers['numista:send-num'](event, 'test-player', 'wallet-password', expectedAddress, 0.125);
     assert.deepEqual({ ...sent }, { submitted: true, txHash: 'a'.repeat(64) });
+    const sentPadded = await handlers['numista:send-num'](event, 'test-player', 'wallet-password', `  ${expectedAddress}\n`, 0.125);
+    assert.equal(sentPadded.txHash, 'a'.repeat(64));
     const sentToSubaddress = await handlers['numista:send-num'](
       event,
       'test-player',
@@ -366,6 +368,7 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     assert.equal(requests[openIndex].params.filename, 'existing');
     assert.deepEqual(requests.filter(request => request.method === 'transfer').map(request => request.params.destinations), [
       [{ address: expectedAddress, amount: 125000000000 }],
+      [{ address: expectedAddress, amount: 125000000000 }],
       [{ address: expectedSubaddress, amount: 250000000000 }]
     ]);
     const spawned = calls.find(call => call.spawn).spawn;
@@ -387,4 +390,21 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Numista mainnet recipient validation accepts S and u addresses', async () => {
+  const { isNumistaMainnetAddress, addressProblem, withdrawProblem } = await import('../src/utils/numistaAddress.js');
+  const body = '1'.repeat(94);
+  assert.equal(isNumistaMainnetAddress(`  S${body}  `), true);
+  assert.equal(isNumistaMainnetAddress(`u${body}`), true);
+  assert.equal(isNumistaMainnetAddress(`S${'1'.repeat(105)}`), true);
+  assert.equal(isNumistaMainnetAddress(`T${body}`), false);
+  assert.equal(isNumistaMainnetAddress(`S${'1'.repeat(93)}`), false);
+  assert.equal(isNumistaMainnetAddress(`S${'0'.repeat(94)}`), false);
+  assert.match(addressProblem(`T${body}`), /start with S/);
+  const address = `u${body}`;
+  assert.equal(withdrawProblem({ address, amount: '1', balance: 5 }), null);
+  assert.match(withdrawProblem({ address, amount: '0', balance: 5 }), /greater than 0/);
+  assert.match(withdrawProblem({ address, amount: '9', balance: 5 }), /exceeds/);
+  assert.match(withdrawProblem({ address, amount: '1', balance: 5, ready: false }), /unlocked/);
 });

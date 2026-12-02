@@ -1,4 +1,5 @@
 import { CONFIG } from '../config.js';
+import { addressProblem } from '../../src/utils/numistaAddress.js';
 import { gameStore } from '../data/store.js';
 import { userManager } from '../data/users.js';
 import { chainLedger } from '../data/chainLedger.js';
@@ -42,7 +43,8 @@ app.post('/api/wallet/withdraw', async (req, res) => {
     const grossAmount = +Number(req.body?.amount || 0).toFixed(4);
     const fee = +(Number(CONFIG.ECONOMY.TRANSFER_NETWORK_FEE_NUM) || 0.05).toFixed(4);
 
-    if (!toAddress) return res.status(400).json({ error: 'Destination Numista address is required' });
+    const addressIssue = addressProblem(toAddress);
+    if (addressIssue) return res.status(400).json({ error: addressIssue });
     if (!(grossAmount >= 0.2)) return res.status(400).json({ error: 'Minimum withdrawal is 0.2000 NUM' });
 
     const bal = chainLedger.getBalance(username);

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useGame } from '../context/GameContext';
+import { withdrawProblem } from '../utils/numistaAddress';
 import {
   ShieldCheck,
   CreditCard,
@@ -169,7 +170,10 @@ const copyReceiveAddress = async () => {
 };
 
 
+  const [withdrawResult, setWithdrawResult] = useState(null);
+
   const handleWithdraw = async () => {
+    if (withdrawIssue) return;
     try {
       setWithdrawing(true);
       const res = await fetch('/api/wallet/withdraw', {
@@ -183,9 +187,9 @@ const copyReceiveAddress = async () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Withdrawal failed');
       addToast(`Withdrew ${data.netNative} native NUM (TX: ${data.txHash.slice(0, 12)}...)`, 'success');
+      setWithdrawResult({ txHash: data.txHash, netNative: data.netNative });
       setWithdrawAmount('');
       if (refreshWallet) await refreshWallet();
-      setActiveTab('overview');
     } catch (err) {
       addToast(err.message, 'error');
     } finally {
@@ -241,6 +245,12 @@ const handleSend = async () => {
 };
 
 const balance = wallet?.balance ?? 0;
+  const withdrawIssue = withdrawProblem({
+    address: withdrawAddress,
+    amount: withdrawAmount,
+    balance,
+    ready: Boolean(user?.token)
+  });
 const pending = wallet?.pendingBalance ?? 0;
 const locked = wallet?.lockedBalance ?? 0;
 
@@ -620,9 +630,9 @@ const locked = wallet?.lockedBalance ?? 0;
                   <label className="text-xs text-slate-400 block mb-1">Destination Numista Address:</label>
                   <input
                     type="text"
-                    placeholder="Sb... or UGL..."
+                    placeholder="S... or u..."
                     value={withdrawAddress}
-                    onChange={(e) => setWithdrawAddress(e.target.value)}
+                    onChange={(e) => { setWithdrawAddress(e.target.value); setWithdrawResult(null); }}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 font-mono text-xs text-white focus:outline-none focus:border-emerald-500"
                   />
                   <p className="text-[10px] text-slate-500 font-mono mt-1">
@@ -664,9 +674,17 @@ const locked = wallet?.lockedBalance ?? 0;
                 </div>
               </div>
 
+              {withdrawResult && (
+                <div className="p-3 rounded-xl bg-emerald-950/40 border border-emerald-700/50 text-xs text-emerald-300 break-all">
+                  Sent {withdrawResult.netNative} native NUM. Transaction hash: <span className="font-mono">{withdrawResult.txHash}</span>
+                </div>
+              )}
+              {withdrawIssue && (
+                <p className="text-[11px] text-amber-400">{withdrawIssue}</p>
+              )}
               <button
                 onClick={handleWithdraw}
-                disabled={withdrawing || !withdrawAddress || Number(withdrawAmount) < 0.2 || Number(withdrawAmount) > balance}
+                disabled={withdrawing || Boolean(withdrawIssue)}
                 className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-40 text-white font-bold text-xs shadow-xl shadow-emerald-700/20 transition-all flex items-center justify-center space-x-2"
               >
                 <ArrowUpRight className="w-4 h-4" />

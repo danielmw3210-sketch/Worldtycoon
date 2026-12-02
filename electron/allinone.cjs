@@ -261,7 +261,8 @@ class WalletRpcController {
     return { recoveryPhrase: recoveryPhraseFromResult(result) };
   }
 
-  async sendNum(name, password, address, amount) {
+  async sendNum(name, password, rawAddress, amount) {
+    const address = typeof rawAddress === 'string' ? rawAddress.trim() : rawAddress;
     assertWalletInput(name, password);
     assertTransferAddress(address);
     const atomicAmount = numToAtomic(amount);

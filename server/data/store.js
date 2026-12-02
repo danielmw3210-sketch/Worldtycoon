@@ -14,6 +14,7 @@ import { mintQueue } from '../numista/mintQueue.js';
 import { chainAdapter } from '../numista/chainAdapter.js';
 import { chainLedger } from './chainLedger.js';
 import { userManager } from './users.js';
+import { resolvePlayerRecipient } from './transferRecipients.js';
 import {
   NUM_ASSET_ID,
   DEED_SCHEMA,
@@ -763,12 +764,16 @@ class GameStore {
 
   transferToUser(fromUsername, toUsername, amount) {
     const from = String(fromUsername || '').toLowerCase();
-    const to = String(toUsername || '').toLowerCase();
-    const value = +Number(amount || 0).toFixed(4);
+    const recipientId = String(toUsername || '').trim().replace(/^@/, '');
+    const recipient = resolvePlayerRecipient(recipientId);
+    const to = String(recipient?.username || recipientId).toLowerCase();
+    const numericAmount = Number(amount);
+    if (!Number.isFinite(numericAmount)) throw new Error('Enter a valid transfer amount');
+    const value = +numericAmount.toFixed(4);
 
     if (!from || !to) throw new Error('Sender and recipient are required');
     if (from === to) throw new Error('You cannot transfer to yourself');
-    if (!userManager.getUser(to)) throw new Error(`@${to} is not a registered player`);
+    if (!recipient) throw new Error(`@${to} is not a registered player`);
     if (!(value > 0)) throw new Error('Enter a valid transfer amount');
     if (chainLedger.getBalance(from).available < value) {
       throw new Error('Insufficient balance');

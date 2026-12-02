@@ -15,6 +15,7 @@
 import { spawn, spawnSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import { createServer } from 'node:http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -524,6 +525,63 @@ async function main() {
     }
   }
 
+  let rejectNextNativeTransfer = false;
+  let nativeTransferSequence = 0;
+  const nativeTransfers = [];
+  const nativeTransactions = new Map();
+  const rpcServer = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const request = raw ? JSON.parse(raw) : {};
+    const reply = (value) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(value));
+    };
+
+    if (req.url === '/json_rpc') {
+      if (request.method === 'transfer' && rejectNextNativeTransfer) {
+        rejectNextNativeTransfer = false;
+        return reply({ jsonrpc: '2.0', id: request.id, error: { code: -4, message: 'simulated pre-broadcast transfer rejection' } });
+      }
+      if (request.method === 'transfer') {
+        nativeTransfers.push(request.params.destinations[0].amount);
+        const txHash = (++nativeTransferSequence).toString(16).padStart(64, '0');
+        nativeTransactions.set(txHash, true);
+        return reply({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { status: 'OK', tx_hash: txHash, fee: 10000000000 }
+        });
+      }
+      if (request.method === 'validate_address') {
+        const address = String(request.params.address || '');
+        return reply({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { valid: /^[Su][1-9A-HJ-NP-Za-km-z]{94,105}$/.test(address), nettype: 'mainnet' }
+        });
+      }
+      if (request.method === 'get_balance') {
+        const balance = 5000 * 1e12;
+        return reply({ jsonrpc: '2.0', id: request.id, result: { balance, unlocked_balance: balance } });
+      }
+      if (request.method === 'get_info') {
+        return reply({ jsonrpc: '2.0', id: request.id, result: { height: 1000, target_height: 1000, nettype: 'mainnet' } });
+      }
+      return reply({ jsonrpc: '2.0', id: request.id, result: { status: 'OK' } });
+    }
+
+    if (req.url === '/get_transactions') {
+      const txs = (request.txs_hashes || []).filter(hash => nativeTransactions.has(hash))
+        .map(tx_hash => ({ tx_hash, block_height: 900, in_pool: false, confirmations: 100 }));
+      return reply({ txs });
+    }
+    if (req.url === '/get_info') return reply({ height: 1000, target_height: 1000 });
+    return reply({});
+  });
+  await new Promise(resolve => rpcServer.listen(0, '127.0.0.1', resolve));
+  const walletRpcUrl = `http://127.0.0.1:${rpcServer.address().port}`;
+
   const child = spawn(process.execPath, ['--import', './server/test-stripe-mock.mjs', 'server/index.js'], {
     cwd: ROOT,
     env: {
@@ -537,8 +595,8 @@ async function main() {
       NUMISTA_CHAIN_MODE: 'simulate',
       NUMISTA_ALLOW_DEV_RPC: '1',
       NUMISTA_DISABLE_STRATUM: '1',
-      NUMISTA_DAEMON_RPC: 'http://127.0.0.1:1',
-      NUMISTA_WALLET_RPC: 'http://127.0.0.1:1',
+      NUMISTA_DAEMON_RPC: walletRpcUrl,
+      NUMISTA_WALLET_RPC: walletRpcUrl,
       NUMISTA_NETWORK: 'testnet',
       NUMISTA_ONRAMP_TEST_ENABLED: '1',
       NUMISTA_ONRAMP_LIVE_ENABLED: '0',
@@ -656,6 +714,26 @@ async function main() {
       adminSummary.text || adminSummary.json?.error || '');
     const merc = await api('/api/auth/login', { method: 'POST', body: { username: 'mercantile', password: TEST_PLAYER_PASSWORD } });
     check('non-admin login works', merc.json?.role === 'user', merc.json?.role);
+    const senderBalanceBefore = Number((await api('/api/wallet', { user: 'danie' })).json?.available);
+    const recipientBalanceBefore = Number((await api('/api/wallet', { user: 'mercantile' })).json?.available);
+    const playerTransfer = await api('/api/wallet/transfer', {
+      method: 'POST', user: 'danie', body: { recipient: 'mercantile', amount: 1 }
+    });
+    const playerTransferJob = await waitForJob(playerTransfer.json?.job?.id, job =>
+      ['confirmed', 'failed', 'reverted'].includes(job.status));
+    const senderBalanceAfter = Number((await api('/api/wallet', { user: 'danie' })).json?.available);
+    const recipientBalanceAfter = Number((await api('/api/wallet', { user: 'mercantile' })).json?.available);
+    check('player transfer debits sender and credits recipient after confirmation',
+      playerTransfer.status === 200 && playerTransfer.json?.pending === true &&
+      playerTransferJob.status === 'confirmed' &&
+      Math.abs(senderBalanceBefore - senderBalanceAfter - 1) < 0.0001 &&
+      Math.abs(recipientBalanceAfter - recipientBalanceBefore - 1) < 0.0001);
+    const insufficientPlayerTransfer = await api('/api/wallet/transfer', {
+      method: 'POST', user: 'danie', body: { toUsername: 'mercantile', amount: 100000 }
+    });
+    check('player transfer rejects insufficient funds with JSON error',
+      insufficientPlayerTransfer.status === 400 &&
+      typeof insufficientPlayerTransfer.json?.error === 'string');
     check('simulated chain blocks native-wallet checkout',
       (await api('/api/onramp/order', {
         method: 'POST', user: 'danie',
@@ -917,6 +995,63 @@ async function main() {
     const balanceAfterDeposit = (await api('/api/wallet', { user: journeyUser })).json?.available;
     check('simulated deposit credits the new account',
       Math.abs(balanceAfterDeposit - 3000) < 0.001, String(balanceAfterDeposit));
+
+    const withdrawalSignup = await api('/api/auth/wallet-register', { method: 'POST', body: {} });
+    const withdrawalUser = withdrawalSignup.json?.username;
+    const withdrawalDeposit = await api('/api/dev/sim/deposit', {
+      method: 'POST', user: 'danie',
+      body: { recipientUsername: withdrawalUser, amount: 3000 }
+    });
+    const withdrawalDepositJob = await waitForJob(withdrawalDeposit.json?.job?.id, job =>
+      ['confirmed', 'failed', 'reverted'].includes(job.status), 60000, withdrawalUser);
+    check('withdrawal integration account is funded on the simulated chain',
+      withdrawalSignup.status === 200 && withdrawalDepositJob.status === 'confirmed');
+
+    const primaryAddress = `S${'1'.repeat(94)}`;
+    const subaddress = `u${'2'.repeat(94)}`;
+    const withdrawPrimary = await api('/api/wallet/withdraw', {
+      method: 'POST', user: withdrawalUser, body: { toAddress: ` ${primaryAddress} `, amount: 0.5 }
+    });
+    check('withdrawal accepts a trimmed S primary address and sends atomic units',
+      withdrawPrimary.status === 200 && withdrawPrimary.json?.status === 'pending' &&
+      /^[a-f0-9]{64}$/.test(withdrawPrimary.json?.tx_hash || '') &&
+      nativeTransfers.at(-1) === 450_000_000_000);
+    const primaryTx = (await api('/api/wallet', { user: withdrawalUser })).json?.recentTransfers
+      ?.find(tx => tx.txHash === withdrawPrimary.json?.tx_hash);
+    check('broadcast withdrawal transitions from pending to confirmed',
+      primaryTx?.status === 'confirmed');
+
+    const withdrawSubaddress = await api('/api/wallet/withdraw', {
+      method: 'POST', user: withdrawalUser, body: { toAddress: subaddress, amount: 0.75 }
+    });
+    check('withdrawal accepts a u subaddress and converts NUM to atomic units',
+      withdrawSubaddress.status === 200 && nativeTransfers.at(-1) === 700_000_000_000);
+    const subaddressTx = (await api('/api/wallet', { user: withdrawalUser })).json?.recentTransfers
+      ?.find(tx => tx.txHash === withdrawSubaddress.json?.tx_hash);
+    check('u subaddress withdrawal is recorded as confirmed',
+      subaddressTx?.status === 'confirmed');
+
+    const beforeFailedWithdrawal = Number((await api('/api/wallet', { user: withdrawalUser })).json?.available);
+    rejectNextNativeTransfer = true;
+    const failedWithdrawal = await api('/api/wallet/withdraw', {
+      method: 'POST', user: withdrawalUser, body: { toAddress: primaryAddress, amount: 0.5 }
+    });
+    const afterFailedWithdrawal = Number((await api('/api/wallet', { user: withdrawalUser })).json?.available);
+    check('pre-broadcast RPC failure returns JSON error and refunds the reserved balance',
+      failedWithdrawal.status === 400 && typeof failedWithdrawal.json?.error === 'string' &&
+      Math.abs(afterFailedWithdrawal - beforeFailedWithdrawal) < 0.0001);
+
+    const concurrentWithdrawals = await Promise.all([
+      api('/api/wallet/withdraw', {
+        method: 'POST', user: withdrawalUser, body: { toAddress: primaryAddress, amount: 2000 }
+      }),
+      api('/api/wallet/withdraw', {
+        method: 'POST', user: withdrawalUser, body: { toAddress: subaddress, amount: 2000 }
+      })
+    ]);
+    check('concurrent withdrawals cannot spend the same available balance',
+      concurrentWithdrawals.filter(response => response.status === 200).length === 1 &&
+      concurrentWithdrawals.filter(response => response.status === 400).length === 1);
 
     const checkout = await api('/api/onramp/order', {
       method: 'POST',
@@ -1723,6 +1858,7 @@ async function main() {
   } finally {
     child.kill();
     await sleep(300);
+    await new Promise(resolve => rpcServer.close(resolve));
     try { fs.rmSync(TEMP, { recursive: true, force: true }); } catch { /* windows lock */ }
   }
 }

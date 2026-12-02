@@ -33,6 +33,7 @@ class ChainLedger {
       bootstrapped: false,
       balances: {},
       usernames: {},
+      nativeDepositTxs: {},
       txs: []
     };
     this.load();
@@ -59,6 +60,7 @@ class ChainLedger {
         bootstrapped: !!raw.bootstrapped,
         balances,
         usernames: raw.usernames || {},
+        nativeDepositTxs: raw.nativeDepositTxs || {},
         lastTreasuryHeight: Number(raw.lastTreasuryHeight) || 0,
         txs: Array.isArray(raw.txs) ? raw.txs : []
       };
@@ -111,8 +113,10 @@ class ChainLedger {
 
   lock(username, amount) {
     const rec = this.ensure(username);
-    const value = normalizeNum(Math.min(Number(amount) || 0, Math.max(0, rec.chainSettled)));
-    if (value <= 0) throw new Error('Nothing available to lock');
+    const requested = normalizeNum(Number(amount));
+    if (!(requested > 0)) throw new Error('Amount to lock must be greater than zero');
+    if (rec.chainSettled < requested) throw new Error('Insufficient available NUM balance');
+    const value = requested;
     rec.chainSettled = round(rec.chainSettled - value);
     rec.locked = round(rec.locked + value);
     this.syncWallet(username);
@@ -210,6 +214,7 @@ class ChainLedger {
   recordChainMove({
     username,
     amount,
+    type,
     description,
     txHash,
     height,
@@ -222,6 +227,7 @@ class ChainLedger {
     const tx = this._record({
       username,
       amount,
+      type,
       description,
       txHash,
       height,
@@ -233,6 +239,36 @@ class ChainLedger {
     });
     this.save();
     return tx;
+  }
+
+  updateTransactionStatus(txHash, status, height = null) {
+    let updated = false;
+    for (const tx of this.state.txs) {
+      if (tx.txHash !== txHash || tx.status !== 'pending') continue;
+      tx.status = status;
+      if (height != null) tx.height = height;
+      if (tx.username) this.syncWallet(tx.username);
+      updated = true;
+    }
+    if (updated) this.save();
+    return updated;
+  }
+
+  hasNativeDepositTx(txHash) {
+    return Boolean(this.state.nativeDepositTxs?.[String(txHash || '').toLowerCase()]);
+  }
+
+  markNativeDepositTxs(txHashes, jobId) {
+    this.state.nativeDepositTxs ||= {};
+    let changed = false;
+    for (const value of txHashes || []) {
+      const txHash = String(value || '').trim().toLowerCase();
+      if (!txHash || this.hasNativeDepositTx(txHash)) continue;
+      this.state.nativeDepositTxs[txHash] = { jobId, creditedAt: new Date().toISOString() };
+      changed = true;
+    }
+    if (changed) this.save();
+    return changed;
   }
 
   listFor(username, limit = 50) {

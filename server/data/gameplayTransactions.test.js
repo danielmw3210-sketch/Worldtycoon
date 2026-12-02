@@ -11,15 +11,34 @@ process.env.NUMISTA_SESSION_SECRET = 'gameplay-transaction-tests-only';
 process.env.NUMISTA_USERS_FILE = path.join(tempDir, 'users.json');
 process.env.NUMISTA_LEDGER_FILE = path.join(tempDir, 'ledger.json');
 process.env.NUMISTA_QUEUE_FILE = path.join(tempDir, 'queue.json');
+process.env.NUMISTA_STATE_FILE = path.join(tempDir, 'gameState.json');
+process.env.NUMISTA_DATABASE_FILE = path.join(tempDir, 'gameState.sqlite');
+process.env.NUMISTA_SIM_FILE = path.join(tempDir, 'simChain.json');
+process.env.NUMISTA_METADATA_DIR = path.join(tempDir, 'metadata');
 
-const [{ EconomyMethods }, { SettlementMethods }, { DiplomacyMethods }, { mintQueue }, { chainLedger }, { userManager }] =
+const [
+  { EconomyMethods },
+  { SettlementMethods },
+  { DiplomacyMethods },
+  { mintQueue },
+  { chainLedger },
+  { userManager },
+  { chainAdapter },
+  { numistaRpc },
+  { resolvePlayerRecipient },
+  { autoCreditNativeDeposits }
+] =
   await Promise.all([
     import('./economyMethods.js'),
     import('./settlementMethods.js'),
     import('./diplomacyMethods.js'),
     import('../numista/mintQueue.js'),
     import('./chainLedger.js'),
-    import('./users.js')
+    import('./users.js'),
+    import('../numista/chainAdapter.js'),
+    import('../numista/rpc.js'),
+    import('./transferRecipients.js'),
+    import('../numista/depositReconciler.js')
   ]);
 
 const makeFixture = (...methods) => {
@@ -54,6 +73,7 @@ const resetState = () => {
       'audit-upgrader': { chainSettled: 100, pending: 0, locked: 0 }
     },
     usernames: {},
+    nativeDepositTxs: {},
     txs: []
   };
 };
@@ -152,5 +172,132 @@ test('ledger reconciliation defers accounts touched by in-flight chain transfers
   } finally {
     chainLedger.adapter = previousAdapter;
     mintQueue.jobs = [];
+  }
+});
+
+test('deposit scanner filters by subaddress and credits each confirmed txid only once', async () => {
+  const previousMode = chainAdapter.mode;
+  const previousGetAssetBalance = chainAdapter.getAssetBalance;
+  const previousGetAsset = chainAdapter.getAsset;
+  const previousGetUsernameKey = chainAdapter.getUsernameKey;
+  const previousGetWalletAddress = numistaRpc.getWalletAddress;
+  const previousSendTransfer = numistaRpc.sendTransfer;
+  const previousEnsureWalletOpen = numistaRpc.ensureWalletOpen;
+  const previousWalletRpc = numistaRpc._walletRpc;
+  const previousRefresh = numistaRpc._lastRefresh;
+  const previousEnqueue = mintQueue.enqueue;
+  const sentTransfers = [];
+  const subaddressIndex = 3;
+  const txid = 'native-deposit-unique';
+
+  try {
+    chainAdapter.mode = 'live';
+    chainAdapter.getAssetBalance = async () => 0;
+    chainAdapter.getAsset = async () => ({ assetId: 'num' });
+    chainAdapter.getUsernameKey = async () => ({ key: 'issuer-key' });
+    numistaRpc.ensureWalletOpen = async () => ({ opened: true });
+    numistaRpc._lastRefresh = Date.now();
+    numistaRpc._walletRpc = async method => {
+      if (method === 'get_balance') {
+        return {
+          balance: 20e12,
+          unlocked_balance: 20e12,
+          unconfirmed_balance: 15e12,
+          per_subaddress: [{
+            address_index: subaddressIndex,
+            balance: 20e12,
+            unlocked_balance: 20e12,
+            unconfirmed_balance: 0
+          }]
+        };
+      }
+      if (method === 'get_transfers') {
+        return {
+          in: [
+            {
+              txid,
+              amount: 10e12,
+              confirmations: 20,
+              timestamp: 100,
+              subaddr_index: { major: 7, minor: subaddressIndex }
+            },
+            {
+              txid: 'deposit-to-another-subaddress',
+              amount: 90e12,
+              confirmations: 20,
+              subaddr_index: { major: 7, minor: subaddressIndex + 1 }
+            }
+          ],
+          pending: [{
+            txid: 'unconfirmed-deposit',
+            amount: 50e12,
+            confirmations: 0,
+            subaddr_index: { major: 7, minor: subaddressIndex }
+          }]
+        };
+      }
+      throw new Error(`Unexpected wallet RPC method: ${method}`);
+    };
+
+    const receiveInfo = await numistaRpc.getSubaddressReceiveInfo(7, subaddressIndex);
+    assert.deepEqual(receiveInfo.incomingTransfers.map(transfer => transfer.txHash), [
+      txid,
+      'unconfirmed-deposit'
+    ]);
+    assert.equal(receiveInfo.incomingTransfers[0].subaddrIndex, subaddressIndex);
+    assert.equal(receiveInfo.incomingTransfers[0].status, 'confirmed');
+    assert.equal(receiveInfo.incomingTransfers[1].status, 'pending');
+    assert.equal(receiveInfo.pendingBalance, 0);
+
+    numistaRpc.getWalletAddress = async () => ({ address: `S${'1'.repeat(94)}` });
+    numistaRpc.sendTransfer = async transfer => {
+      sentTransfers.push(transfer);
+      return { txHash: 'deposit-sweep-tx' };
+    };
+    mintQueue.enqueue = job => {
+      const queued = { ...job, id: 'deposit-job-1', status: 'queued' };
+      mintQueue.jobs.push(queued);
+      return queued;
+    };
+
+    const address = { accountIndex: 7, addressIndex: subaddressIndex };
+    const firstJob = await autoCreditNativeDeposits('audit-newcomer', address, receiveInfo);
+    const creditedPending = chainLedger.getBalance('audit-newcomer').pending;
+    mintQueue.history.push(...mintQueue.jobs.splice(0));
+    const duplicate = await autoCreditNativeDeposits('audit-newcomer', address, receiveInfo);
+
+    assert.equal(firstJob.snapshot.nativeDepositTxHashes[0], txid);
+    assert.equal(duplicate, null);
+    assert.equal(sentTransfers.length, 1);
+    assert.equal(chainLedger.hasNativeDepositTx(txid), true);
+    assert.equal(chainLedger.getBalance('audit-newcomer').pending, creditedPending);
+  } finally {
+    chainAdapter.mode = previousMode;
+    chainAdapter.getAssetBalance = previousGetAssetBalance;
+    chainAdapter.getAsset = previousGetAsset;
+    chainAdapter.getUsernameKey = previousGetUsernameKey;
+    numistaRpc.getWalletAddress = previousGetWalletAddress;
+    numistaRpc.sendTransfer = previousSendTransfer;
+    numistaRpc.ensureWalletOpen = previousEnsureWalletOpen;
+    numistaRpc._walletRpc = previousWalletRpc;
+    numistaRpc._lastRefresh = previousRefresh;
+    mintQueue.enqueue = previousEnqueue;
+    resetState();
+  }
+});
+
+test('player transfers resolve an assigned wallet/account index to its username', () => {
+  const previousAddress = userManager.getUser('audit-counterparty').receiveAddress;
+  userManager.getUser('audit-counterparty').receiveAddress = {
+    address: `u${'2'.repeat(94)}`,
+    accountIndex: 42,
+    addressIndex: 0
+  };
+
+  try {
+    assert.equal(resolvePlayerRecipient('wallet:42')?.username, 'audit-counterparty');
+    assert.equal(resolvePlayerRecipient(`u${'2'.repeat(94)}`)?.username, 'audit-counterparty');
+  } finally {
+    userManager.getUser('audit-counterparty').receiveAddress = previousAddress;
   }
 });

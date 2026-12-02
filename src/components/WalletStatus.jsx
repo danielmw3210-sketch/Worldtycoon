@@ -186,7 +186,7 @@ const copyReceiveAddress = async () => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Withdrawal failed');
-      addToast(`Withdrew ${data.netNative} native NUM (TX: ${data.txHash.slice(0, 12)}...)`, 'success');
+      addToast(`Withdrawal submitted: ${data.netNative} native NUM (TX: ${String(data.txHash || '').slice(0, 12)}...)`, 'success');
       setWithdrawResult({ txHash: data.txHash, netNative: data.netNative });
       setWithdrawAmount('');
       if (refreshWallet) await refreshWallet();
@@ -220,6 +220,7 @@ const handleSend = async () => {
   const to = recipient.trim().replace(/^@/, '');
   if (!to) return addToast('Enter a recipient username', 'error');
   if (!(value > 0)) return addToast('Enter a valid amount', 'error');
+  if (value > balance) return addToast('Amount exceeds your available NUM balance', 'error');
   try {
     setSending(true);
     const res = await fetch('/api/wallet/transfer', {
@@ -228,11 +229,11 @@ const handleSend = async () => {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${user?.token || ''}`
       },
-      body: JSON.stringify({ toUsername: to, amount: value })
+      body: JSON.stringify({ recipient: to, amount: value })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Transfer failed');
-    addToast(`Sent ${value} NUM to @${to}`, 'success');
+    addToast(`Transfer queued: ${value} NUM to @${data.to || to}`, 'info');
     setAmount('');
     setRecipient('');
     if (refreshWallet) await refreshWallet();
@@ -575,16 +576,16 @@ const locked = wallet?.lockedBalance ?? 0;
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3">
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1">Recipient Username:</label>
+                  <label className="text-xs text-slate-400 block mb-1">Recipient Username or Wallet ID:</label>
                   <input
                     type="text"
-                    placeholder="@mercantile"
+                    placeholder="@mercantile or wallet address"
                     value={recipient}
                     onChange={(e) => setRecipient(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 font-mono text-xs text-white focus:outline-none focus:border-orange-500"
                   />
                   <p className="text-[10px] text-slate-500 font-mono mt-1">
-                    In-game NUM transfers settle by username and do not need a recipient address.
+                    Use a username, assigned game deposit address, or wallet/account index.
                   </p>
                 </div>
 
@@ -613,7 +614,7 @@ const locked = wallet?.lockedBalance ?? 0;
 
               <button
                 onClick={handleSend}
-                disabled={sending || !amount || !recipient || balance <= 0}
+                disabled={sending || !(Number(amount) > 0) || Number(amount) > balance || !recipient.trim() || balance <= 0}
                 className="w-full py-3 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 disabled:opacity-40 text-white font-bold text-xs shadow-xl shadow-orange-700/20 transition-all flex items-center justify-center space-x-2"
               >
                 <Send className="w-4 h-4" />
@@ -638,6 +639,24 @@ const locked = wallet?.lockedBalance ?? 0;
                   <p className="text-[10px] text-slate-500 font-mono mt-1">
                     Converts in-game NUM back to native coin on-chain (0.0500 NUM Crown/network fee).
                   </p>
+                  {miningAddress && (
+                    <button
+                      type="button"
+                      onClick={() => setWithdrawAddress(miningAddress)}
+                      className="mt-2 text-[10px] font-bold text-emerald-300 hover:text-emerald-200"
+                    >
+                      Use linked primary address
+                    </button>
+                  )}
+                  {miningAddress && (
+                    <button
+                      type="button"
+                      onClick={() => setWithdrawAddress(miningAddress)}
+                      className="mt-2 text-[10px] font-bold text-emerald-300 hover:text-emerald-200"
+                    >
+                      Use linked primary address
+                    </button>
+                  )}
                 </div>
 
                 <div>

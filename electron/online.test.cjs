@@ -247,7 +247,7 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
         const request = JSON.parse(options.body);
         calls.push({ request });
         if (request.method === 'create_wallet') {
-          fs.writeFileSync(`${request.params.filename}.keys`, 'keys');
+          fs.writeFileSync(path.join(walletDir, `${request.params.filename}.keys`), 'keys');
         }
         return { ok: true, json: async () => ({ result: responses[request.method] }) };
       },
@@ -258,7 +258,11 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     assert.equal(lockCalls, 1);
     const sender = { mainFrame: { url: 'http://127.0.0.1:49152/' } };
     const event = { sender, senderFrame: sender.mainFrame };
-    const result = await handlers['numista:create-wallet'](event, 'test-player', 'wallet-password');
+    const result = await handlers['numista:create-wallet'](
+      event,
+      `${path.join(root, 'outside-directory', 'test-player.keys')}`,
+      'wallet-password'
+    );
     assert.deepEqual({ ...result }, {
       name: 'test-player',
       address: expectedAddress,
@@ -273,19 +277,30 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     const sent = await handlers['numista:send-num'](event, 'test-player', 'wallet-password', expectedAddress, 0.125);
     assert.deepEqual({ ...sent }, { submitted: true, txHash: 'a'.repeat(64) });
     fs.writeFileSync(path.join(walletDir, 'existing.keys'), 'keys');
-    const opened = await handlers['numista:open-wallet'](event, 'existing', 'wallet-password');
+    const opened = await handlers['numista:open-wallet'](
+      event,
+      `C:\\wallets\\existing.keys`,
+      'wallet-password'
+    );
     assert.equal(opened.name, 'existing');
     const seed = await handlers['numista:get-wallet-seed'](event, 'existing', 'wallet-password');
     assert.equal(seed.recoveryPhrase, recoveryPhrase);
     const requests = calls.filter(call => call.request).map(call => call.request);
     assert.ok(requests.some(request => request.method === 'refresh'));
-    assert.equal(requests.find(request => request.method === 'open_wallet').params.filename,
-      path.join(walletDir, 'existing'));
-    assert.deepEqual(requests.find(request => request.method === 'create_wallet').params, {
-      filename: path.join(walletDir, 'test-player'),
+    const createIndex = requests.findIndex(request => request.method === 'create_wallet');
+    assert.deepEqual(requests.slice(createIndex, createIndex + 4).map(request => request.method), [
+      'create_wallet', 'refresh', 'get_balance', 'get_address'
+    ]);
+    assert.deepEqual(requests[createIndex].params, {
+      filename: 'test-player',
       password: 'wallet-password',
       language: 'English'
     });
+    const openIndex = requests.findIndex(request => request.method === 'open_wallet');
+    assert.deepEqual(requests.slice(openIndex, openIndex + 4).map(request => request.method), [
+      'open_wallet', 'refresh', 'get_balance', 'get_address'
+    ]);
+    assert.equal(requests[openIndex].params.filename, 'existing');
     assert.deepEqual(requests.find(request => request.method === 'transfer').params.destinations, [
       { address: expectedAddress, amount: 125000000000 }
     ]);

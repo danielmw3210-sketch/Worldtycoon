@@ -7,7 +7,15 @@ const { worldtycoonServerUrl } = require('../package.json');
 
 const WALLET_RPC_URL = 'http://127.0.0.1:48084/json_rpc';
 const ATOMIC_UNITS_PER_NUM = 1e12;
-const WALLET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+const WALLET_NAME_RE = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,48}$/;
+
+function normalizeWalletName(walletName) {
+  const filename = path.basename(String(walletName || '').trim().replace(/\\/g, '/'))
+    .replace(/\.keys$/i, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '')
+    .slice(0, 48);
+  return WALLET_NAME_RE.test(filename) ? filename : 'default-wallet';
+}
 
 function atomicToNum(value, field) {
   if ((typeof value !== 'number' && typeof value !== 'string') ||
@@ -113,33 +121,36 @@ class WalletRpcController {
   }
 
   _walletPath(name) {
-    if (typeof name !== 'string' || !WALLET_NAME_RE.test(name)) {
-      throw new Error('Wallet name must use 1-48 letters, numbers, underscores, or hyphens.');
+    const walletName = normalizeWalletName(name);
+    if (!WALLET_NAME_RE.test(walletName)) {
+      throw new Error('Wallet name must use 1-48 letters, numbers, dots, underscores, or hyphens.');
     }
-    return path.join(this.walletDir, name);
+    return walletName;
   }
 
   listWallets() {
     if (!fs.existsSync(this.walletDir)) return [];
     return fs.readdirSync(this.walletDir)
-      .filter(file => file.endsWith('.keys') && fs.statSync(path.join(this.walletDir, file)).isFile())
+      .filter(file => file.toLowerCase().endsWith('.keys') &&
+        fs.statSync(path.join(this.walletDir, file)).isFile())
       .map(file => file.slice(0, -5))
       .filter(name => WALLET_NAME_RE.test(name))
       .sort((a, b) => a.localeCompare(b));
   }
 
   async _openWallet(name, password) {
+    name = this._walletPath(name);
     assertWalletInput(name, password);
     await this._ensureRunning();
-    const walletPath = this._walletPath(name);
-    if (this.openWalletPath === walletPath) return walletPath;
+    const walletPath = path.join(this.walletDir, name);
+    if (this.openWalletPath === walletPath) return name;
     if (this.openWalletPath) {
       await this._rpc('close_wallet');
       this.openWalletPath = null;
     }
-    await this._rpc('open_wallet', { filename: walletPath, password });
+    await this._rpc('open_wallet', { filename: name, password });
     this.openWalletPath = walletPath;
-    return walletPath;
+    return name;
   }
 
   async _walletStatus(name) {
@@ -164,8 +175,9 @@ class WalletRpcController {
   }
 
   async createWallet(name, password) {
+    name = this._walletPath(name);
     assertWalletInput(name, password);
-    const walletPath = this._walletPath(name);
+    const walletPath = path.join(this.walletDir, name);
     fs.mkdirSync(this.walletDir, { recursive: true });
     if ([walletPath, `${walletPath}.keys`].some(file => fs.existsSync(file))) {
       throw new Error('A wallet with that name already exists.');
@@ -175,27 +187,24 @@ class WalletRpcController {
       await this._rpc('close_wallet');
       this.openWalletPath = null;
     }
-    await this._rpc('create_wallet', { filename: walletPath, password, language: 'English' });
+    await this._rpc('create_wallet', { filename: name, password, language: 'English' });
     this.openWalletPath = walletPath;
-    const [address, key] = await Promise.all([
-      this._rpc('get_address', { account_index: 0 }),
-      this._rpc('query_key', { key_type: 'mnemonic' })
-    ]);
-    if (typeof address.address !== 'string') throw new Error('Wallet RPC did not return a valid mainnet receive address.');
-    assertAddress(address.address);
+    const status = await this._refreshWalletStatus(name);
+    const key = await this._rpc('query_key', { key_type: 'mnemonic' });
     if (typeof key.key !== 'string' || key.key.trim().split(/\s+/).length !== 25) {
       throw new Error('Wallet RPC did not return a recognizable recovery phrase.');
     }
-    const status = await this._refreshWalletStatus(name);
     return { ...status, recoveryPhrase: key.key };
   }
 
   async openWallet(name, password) {
+    name = this._walletPath(name);
     await this._openWallet(name, password);
     return this._refreshWalletStatus(name);
   }
 
   async getWalletStatus(name, password) {
+    name = this._walletPath(name);
     await this._openWallet(name, password);
     return this._refreshWalletStatus(name);
   }

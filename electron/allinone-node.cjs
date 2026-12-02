@@ -6,7 +6,7 @@ const path = require('node:path');
 
 const RPC_URL = 'http://127.0.0.1:48081';
 const ADDRESS_RE = /^S[1-9A-HJ-NP-Za-km-z]{49,119}$/;
-const WALLET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+const WALLET_NAME_RE = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,48}$/;
 const MAX_WALLET_CLI_OUTPUT = 128 * 1024;
 const DEFAULT_SEED_PEER = '79.72.95.24:48080';
 
@@ -24,7 +24,7 @@ function assertThreads(threads, maxThreads) {
 
 function assertWalletInput(name, password) {
   if (typeof name !== 'string' || !WALLET_NAME_RE.test(name)) {
-    throw new Error('Wallet name must use 1-48 letters, numbers, underscores, or hyphens.');
+    throw new Error('Wallet name must use 1-48 letters, numbers, dots, underscores, or hyphens.');
   }
   if (typeof password !== 'string' || password.length === 0 || password.length > 256 ||
       /[\0\r\n]/.test(password)) {
@@ -412,7 +412,7 @@ class LocalNodeController {
 
   _walletPath(name) {
     if (typeof name !== 'string' || !WALLET_NAME_RE.test(name)) {
-      throw new Error('Wallet name must use 1-48 letters, numbers, underscores, or hyphens.');
+      throw new Error('Wallet name must use 1-48 letters, numbers, dots, underscores, or hyphens.');
     }
     return path.join(this.walletDir, name);
   }

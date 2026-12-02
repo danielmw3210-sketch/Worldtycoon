@@ -28,7 +28,7 @@ export default function DesktopWalletPanel({ active, onAddressChange, user }) {
 
   React.useEffect(() => { if (active) loadWallets(); }, [active, loadWallets]);
   React.useEffect(() => {
-    if (user?.username) setName(user.username);
+    setName(user?.username || 'default-wallet');
   }, [user?.username]);
 
   const refreshWallet = React.useCallback(async () => {

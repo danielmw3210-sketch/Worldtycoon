@@ -52,7 +52,6 @@ try {
   }
 
   $dlls = @(Get-ChildItem -Path $extractPath -Filter '*.dll' -File -Recurse)
-  if ($dlls.Count -eq 0) { throw 'Release archive does not contain any runtime DLLs.' }
   $releaseDllHashes = @{}
   foreach ($dll in $dlls) {
     $destination = Join-Path $outputPath $dll.Name

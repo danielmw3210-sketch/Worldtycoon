@@ -1,10 +1,10 @@
 import React from 'react';
 import { Cpu, Pickaxe, Wallet } from 'lucide-react';
+import { isPrimaryMiningAddress } from '../desktopMiningAddress.js';
 
 const MAX_THREADS = Math.max(1, Math.min(64, navigator.hardwareConcurrency || 4));
-const ADDRESS_RE = /^S[1-9A-HJ-NP-Za-km-z]{49,119}$/;
 
-export default function DesktopMiningPanel({ active, walletAddress }) {
+export default function DesktopMiningPanel({ active, walletAddress, onOpenWallet }) {
   const [status, setStatus] = React.useState(null);
   const [address, setAddress] = React.useState('');
   const [threads, setThreads] = React.useState(1);
@@ -27,8 +27,13 @@ export default function DesktopMiningPanel({ active, walletAddress }) {
     return () => clearInterval(timer);
   }, [active, refresh]);
 
+  React.useEffect(() => {
+    if (isPrimaryMiningAddress(walletAddress)) setAddress(walletAddress);
+  }, [walletAddress]);
+
   const isMining = status?.isMining === true;
-  const validAddress = ADDRESS_RE.test(address.trim());
+  const validAddress = isPrimaryMiningAddress(address);
+  const isDepositAddress = address.trim().startsWith('u');
   const targetHeight = Number(status?.targetHeight) || Number(status?.height) || 0;
   const height = Number(status?.height) || 0;
   const isSynced = status?.online === true && height >= targetHeight;
@@ -83,13 +88,19 @@ export default function DesktopMiningPanel({ active, walletAddress }) {
 
         <section className="space-y-5 rounded-xl border border-slate-700 bg-slate-900/70 p-5">
           <label className="block space-y-2 text-sm font-semibold text-slate-200">
-            Reward wallet address
+            Solo-mining primary address (S...)
             <input value={address} onChange={event => setAddress(event.target.value)} maxLength={120} autoComplete="off" spellCheck="false" placeholder="S..." className="w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-3 font-mono text-sm text-white outline-none focus:border-amber-400" />
           </label>
           <button type="button" disabled={!walletAddress} onClick={() => { setAddress(walletAddress || ''); setError(''); }} className="flex items-center gap-2 rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-sm font-semibold text-slate-200 disabled:opacity-40">
             <Wallet className="h-4 w-4" /> Use My Wallet
           </button>
           {!walletAddress && <p className="text-xs text-slate-500">Open a local wallet in the Wallet tab first to use its receive address.</p>}
+          {!walletAddress && onOpenWallet && <button type="button" onClick={onOpenWallet} className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white">Create & Link Mining Wallet (S...)</button>}
+          {isDepositAddress
+            ? <p role="alert" className="text-sm text-amber-200">Game deposit addresses start with u and cannot receive solo-mining rewards. Use your S... local primary wallet address.</p>
+            : address.trim() && !validAddress
+              ? <p role="alert" className="text-sm text-amber-200">Enter a valid Numista solo-mining primary address starting with S.</p>
+              : null}
 
           <label className="block space-y-2 text-sm font-semibold text-slate-200">
             <span className="flex items-center justify-between"><span className="flex items-center gap-2"><Cpu className="h-4 w-4" /> CPU threads</span><span className="font-mono text-amber-300">{threads}</span></span>

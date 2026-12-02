@@ -5,6 +5,23 @@ import { mintQueue } from '../numista/mintQueue.js';
 import { RARITY_TIERS } from '../data/plotGrid.js';
 
 export function registerAccountPlotRoutes(app, { requireSessionUser, toPublicPlot, walletView }) {
+app.get('/api/account/mining-address', (req, res) => {
+  const username = requireSessionUser(req, res);
+  if (!username) return;
+  res.json({ miningAddress: userManager.getUser(username)?.miningAddress || null });
+});
+
+app.post('/api/account/mining-address', (req, res) => {
+  const username = requireSessionUser(req, res);
+  if (!username) return;
+  try {
+    const miningAddress = userManager.setMiningAddress(username, req.body?.address);
+    res.json({ miningAddress });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
 app.get('/api/account', async (req, res) => {
   const username = (req.query.username || req.headers['x-numista-user'] || '').toString().trim();
   if (!username) return res.status(400).json({ error: 'username is required' });

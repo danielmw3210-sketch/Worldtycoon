@@ -356,9 +356,10 @@ class LocalNodeController {
         '--password-file', passwordFile,
         '--daemon-address', RPC_URL,
         '--numista-mainnet',
+        '--mnemonic-language', 'English',
         '--create-address-file',
-        '--command', 'address'
-      ]);
+        '--command', 'exit'
+      ], '', { ignoreStdin: true });
     } finally {
       fs.rmSync(passwordFile, { force: true });
     }
@@ -472,14 +473,14 @@ class LocalNodeController {
     }
   }
 
-  _runWalletCli(args, input = '') {
+  _runWalletCli(args, input = '', { ignoreStdin = false } = {}) {
     const walletCliPath = this._binary('monero-wallet-cli.exe');
     if (!fs.existsSync(walletCliPath)) throw new Error('Bundled monero-wallet-cli.exe is missing.');
     return new Promise((resolve, reject) => {
       const child = this.spawnProcess(walletCliPath, args, {
         cwd: this.walletDir,
         windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: [ignoreStdin ? 'ignore' : 'pipe', 'pipe', 'pipe']
       });
       let settled = false;
       let output = '';
@@ -488,8 +489,10 @@ class LocalNodeController {
       };
       child.stdout?.on('data', appendOutput);
       child.stderr?.on('data', appendOutput);
-      if (input) child.stdin?.write(input);
-      child.stdin?.end();
+      if (!ignoreStdin) {
+        if (input) child.stdin?.write(input);
+        child.stdin?.end();
+      }
       const timeout = setTimeout(() => {
         if (settled) return;
         settled = true;

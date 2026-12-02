@@ -353,9 +353,10 @@ test('wallet creation stores the password in a temporary file, not process argum
       projectRoot: root,
       platform: 'win32',
       fetchImpl: async () => response({ height: 1 }),
-      spawnProcess: (executable, args) => {
+      spawnProcess: (executable, args, options) => {
         seen.executable = executable;
         seen.args = args;
+        if (args.includes('--generate-new-wallet')) seen.creationStdio = options.stdio;
         const passwordFile = args[args.indexOf('--password-file') + 1];
         seen.passwordFile = passwordFile;
         seen.passwordContents = fs.readFileSync(passwordFile, 'utf8');
@@ -392,6 +393,9 @@ test('wallet creation stores the password in a temporary file, not process argum
     assert.equal(seen.executable, path.join(binaryDir, 'monero-wallet-cli.exe'));
     assert.equal(seen.passwordContents, 'do-not-log-this\n');
     assert.equal(seen.args.includes('do-not-log-this'), false);
+    assert.equal(seen.args[seen.args.indexOf('--mnemonic-language') + 1], 'English');
+    assert.equal(seen.args[seen.args.indexOf('--command') + 1], 'exit');
+    assert.deepEqual(seen.creationStdio, ['ignore', 'pipe', 'pipe']);
     assert.equal(fs.existsSync(seen.passwordFile), false);
     assert.deepEqual(node.listWallets(), ['launch_wallet']);
     assert.deepEqual(await node.getLocalWalletStatus('launch_wallet', 'do-not-log-this'), {

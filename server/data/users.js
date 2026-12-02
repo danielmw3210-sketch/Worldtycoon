@@ -54,6 +54,7 @@ class UserManager {
             ? { ...this._emptyWallet(), ...user.wallet, transfers: Array.isArray(user.wallet.transfers) ? user.wallet.transfers : [] }
             : this._emptyWallet(),
           receiveAddress: this._normalizeReceiveAddress(user.receiveAddress),
+          miningAddress: this._normalizeMiningAddress(user.miningAddress),
           chainIdentity: ['pending', 'registered', 'failed'].includes(user.chainIdentity)
             ? user.chainIdentity
             : 'unregistered',
@@ -89,6 +90,11 @@ class UserManager {
       accountIndex: Number.isInteger(value.accountIndex) ? value.accountIndex : 0,
       addressIndex: Number.isInteger(value.addressIndex) ? value.addressIndex : 0
     };
+  }
+
+  _normalizeMiningAddress(value) {
+    const address = typeof value === 'string' ? value.trim() : '';
+    return /^S[1-9A-HJ-NP-Za-km-z]{49,119}$/.test(address) ? address : null;
   }
 
   _seedDefaults() {
@@ -145,6 +151,7 @@ class UserManager {
       createdAt: new Date().toISOString(),
       wallet: this._emptyWallet(),
       receiveAddress: null,
+      miningAddress: null,
       chainIdentity: 'unregistered',
       identityReceipt: null
     };
@@ -224,6 +231,16 @@ class UserManager {
       this.save();
     }
     return user.receiveAddress;
+  }
+
+  setMiningAddress(username, address) {
+    const user = this.getUser(username);
+    if (!user) throw new Error('User not found');
+    const miningAddress = this._normalizeMiningAddress(address);
+    if (!miningAddress) throw new Error('Enter a valid Numista primary address starting with S.');
+    user.miningAddress = miningAddress;
+    this.save();
+    return miningAddress;
   }
 
   setChainIdentity(username, status) {

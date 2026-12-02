@@ -101,8 +101,8 @@ export default function App() {
       {hasDesktopNode && (
         <>
           <div className={desktopTab === 'node' ? 'block flex-1' : 'hidden'}><DesktopNodeDashboard active={desktopTab === 'node'} /></div>
-          <div className={desktopTab === 'mining' ? 'block flex-1' : 'hidden'}><DesktopMiningPanel active={desktopTab === 'mining'} walletAddress={desktopWalletAddress} /></div>
-          <div className={desktopTab === 'wallet' ? 'block flex-1' : 'hidden'}><DesktopWalletPanel active={desktopTab === 'wallet'} onAddressChange={setDesktopWalletAddress} /></div>
+          <div className={desktopTab === 'mining' ? 'block flex-1' : 'hidden'}><DesktopMiningPanel active={desktopTab === 'mining'} walletAddress={desktopWalletAddress} onOpenWallet={() => setDesktopTab('wallet')} /></div>
+          <div className={desktopTab === 'wallet' ? 'block flex-1' : 'hidden'}><DesktopWalletPanel active={desktopTab === 'wallet'} onAddressChange={setDesktopWalletAddress} user={user} /></div>
           <div className={desktopTab === 'explorer' ? 'block flex-1' : 'hidden'}><DesktopExplorerPanel active={desktopTab === 'explorer'} /></div>
         </>
       )}

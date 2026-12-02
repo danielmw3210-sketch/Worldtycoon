@@ -5,6 +5,7 @@ const vm = require('node:vm');
 
 const configPath = require.resolve('../electron-builder.online.cjs');
 const apiClientModule = import('../src/apiClient.js');
+const miningAddressModule = import('../src/desktopMiningAddress.js');
 
 function configFor(value) {
   if (value === undefined) delete process.env.WORLD_TYCOON_SERVER_URL;
@@ -156,4 +157,55 @@ test('API client reports server errors and unreachable origins clearly', async (
     fetchImpl: async () => { throw new TypeError('network down'); }
   });
   await assert.rejects(offlineClient('/api/auth/register'), /Unable to reach the Worldtycoon API/);
+});
+
+test('solo-mining accepts S primary addresses and rejects u deposit subaddresses', async () => {
+  const { isPrimaryMiningAddress } = await miningAddressModule;
+  assert.equal(isPrimaryMiningAddress(`S${'1'.repeat(94)}`), true);
+  assert.equal(isPrimaryMiningAddress(`u${'1'.repeat(94)}`), false);
+  assert.equal(isPrimaryMiningAddress('S-not-an-address'), false);
+});
+
+test('All-in-One create-wallet IPC returns the generated S primary address', async () => {
+  const handlers = {};
+  const expectedAddress = `S${'1'.repeat(94)}`;
+  class StubNodeController {
+    constructor() {}
+    stop() { return Promise.resolve({ stopped: true }); }
+    createLocalWallet(name, password) {
+      return Promise.resolve({ name, password, address: expectedAddress });
+    }
+  }
+  const electron = {
+    app: {
+      getPath: () => '/tmp/worldtycoon-user-data',
+      isPackaged: false,
+      whenReady: () => Promise.resolve(),
+      on: () => {},
+      quit: () => {}
+    },
+    dialog: { showErrorBox: message => assert.fail(message) },
+    ipcMain: { handle: (channel, handler) => { handlers[channel] = handler; } }
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./allinone.cjs'), 'utf8'), {
+    require: name => {
+      if (name === 'electron') return electron;
+      if (name === './allinone-node.cjs') return { LocalNodeController: StubNodeController };
+      if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
+      if (name === './main.cjs') return {};
+      throw new Error(`Unexpected require: ${name}`);
+    },
+    process: { env: { PORT: '49152' }, resourcesPath: '/tmp/resources' },
+    URL,
+    console
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const sender = { mainFrame: { url: 'http://127.0.0.1:49152/' } };
+  const result = await handlers['numista:create-wallet'](
+    { sender, senderFrame: sender.mainFrame },
+    'test-player',
+    'wallet-password'
+  );
+  assert.equal(result.address, expectedAddress);
+  assert.equal(result.name, 'test-player');
 });

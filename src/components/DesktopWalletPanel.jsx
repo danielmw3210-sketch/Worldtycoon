@@ -5,7 +5,7 @@ function formatNum(value) {
   return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 12 });
 }
 
-export default function DesktopWalletPanel({ active, onAddressChange }) {
+export default function DesktopWalletPanel({ active, onAddressChange, user }) {
   const [wallets, setWallets] = React.useState([]);
   const [name, setName] = React.useState('');
   const [password, setPassword] = React.useState('');
@@ -27,6 +27,9 @@ export default function DesktopWalletPanel({ active, onAddressChange }) {
   }, []);
 
   React.useEffect(() => { if (active) loadWallets(); }, [active, loadWallets]);
+  React.useEffect(() => {
+    if (user?.username) setName(user.username);
+  }, [user?.username]);
 
   const refreshWallet = React.useCallback(async () => {
     if (!wallet?.name || !password) return;
@@ -56,6 +59,44 @@ export default function DesktopWalletPanel({ active, onAddressChange }) {
     setReviewSend(false);
   };
 
+  const saveMiningAddress = async address => {
+    if (!user?.token) return;
+    const response = await fetch('/api/account/mining-address', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${user.token}`
+      },
+      body: JSON.stringify({ address })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not link the solo-mining address to your account.');
+  };
+
+  const createAndLinkWallet = async () => {
+    setBusy('link');
+    setError('');
+    setNotice('');
+    setRecoveryPhrase('');
+    try {
+      const walletName = user.username;
+      setName(walletName);
+      const existingWallets = await window.numistaDesktop.listWallets();
+      const result = existingWallets.includes(walletName)
+        ? await window.numistaDesktop.openLocalWallet(walletName, password)
+        : await window.numistaDesktop.createLocalWallet(walletName, password);
+      activateWallet(result);
+      setRecoveryPhrase(result.recoveryPhrase || '');
+      await saveMiningAddress(result.address);
+      setNotice(`Solo-mining wallet ${result.address} linked to @${user.username}.${!result.recoveryPhrase && result.recoveryPhraseError ? ` Seed retrieval failed: ${result.recoveryPhraseError}` : ''}`);
+      await loadWallets();
+    } catch (requestError) {
+      setError(requestError.message || 'Could not create and link the mining wallet.');
+    } finally {
+      setBusy('');
+    }
+  };
+
   const openWallet = async () => {
     setBusy('open');
     setError('');
@@ -64,6 +105,7 @@ export default function DesktopWalletPanel({ active, onAddressChange }) {
     try {
       const result = await window.numistaDesktop.openLocalWallet(name.trim(), password);
       activateWallet(result);
+      await saveMiningAddress(result.address);
       await loadWallets();
     } catch (requestError) {
       setError(requestError.message || 'Could not open wallet.');
@@ -81,6 +123,7 @@ export default function DesktopWalletPanel({ active, onAddressChange }) {
       const result = await window.numistaDesktop.createLocalWallet(name.trim(), password);
       activateWallet(result);
       setRecoveryPhrase(result.recoveryPhrase || '');
+      await saveMiningAddress(result.address);
       await loadWallets();
       if (!result.recoveryPhrase || result.recoveryPhraseError) {
         setNotice(`Wallet created${result.recoveryPhraseError ? `, but seed retrieval reported: ${result.recoveryPhraseError}` : ''}. Reveal and securely back up its recovery phrase before funding it.`);
@@ -167,6 +210,7 @@ export default function DesktopWalletPanel({ active, onAddressChange }) {
             <div className="flex flex-wrap gap-2">
               <button type="button" disabled={Boolean(busy) || !name.trim() || !password} onClick={createWallet} className="rounded-lg bg-violet-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-40">{busy === 'create' ? 'Creating…' : 'Create wallet'}</button>
               <button type="button" disabled={Boolean(busy) || !name.trim() || !password} onClick={openWallet} className="rounded-lg border border-slate-600 bg-slate-800 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-40">{busy === 'open' ? 'Opening…' : 'Open existing'}</button>
+              {user?.username && <button type="button" disabled={Boolean(busy) || !password} onClick={createAndLinkWallet} className="rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-40">{busy === 'link' ? 'Linking…' : 'Create & Link Mining Wallet (S...)'}</button>}
             </div>
             <label className="block space-y-2 text-sm text-slate-300">
               Existing wallets
@@ -190,7 +234,7 @@ export default function DesktopWalletPanel({ active, onAddressChange }) {
                   <div className="rounded-lg bg-slate-950 p-4"><div className="text-xs text-slate-500">Unlocked balance</div><div className="mt-2 font-mono text-2xl font-bold text-emerald-300">{formatNum(wallet.unlockedBalance)} <small className="text-sm text-slate-400">NUM</small></div></div>
                 </div>
                 <div>
-                  <div className="mb-1 text-xs font-semibold text-slate-400">Receive address</div>
+                  <div className="mb-1 text-xs font-semibold text-slate-400">Solo-mining primary address (S...)</div>
                   <div className="flex gap-2">
                     <code className="min-w-0 flex-1 break-all rounded-lg bg-slate-950 p-3 font-mono text-xs text-cyan-200">{wallet.address}</code>
                     <button type="button" onClick={() => copyText(wallet.address, 'Address')} className="self-start rounded-lg border border-slate-600 p-3 text-slate-200 hover:bg-slate-800" aria-label="Copy receive address"><Copy className="h-4 w-4" /></button>
@@ -204,7 +248,7 @@ export default function DesktopWalletPanel({ active, onAddressChange }) {
                     <div className="flex items-center gap-2 text-sm font-bold text-amber-200"><AlertTriangle className="h-4 w-4" /> Back up this recovery phrase offline</div>
                     <p className="mt-1 text-xs text-amber-100/70">Anyone with this phrase can spend this wallet. Never share it or store it in screenshots or cloud notes.</p>
                     <p className="mt-3 select-all break-words font-mono text-sm leading-6 text-white">{recoveryPhrase}</p>
-                    <button type="button" onClick={() => copyText(recoveryPhrase, 'Recovery phrase')} className="mt-3 flex items-center gap-2 rounded-lg border border-amber-700 px-3 py-2 text-xs font-bold text-amber-100"><Copy className="h-3.5 w-3.5" /> Copy phrase</button>
+                    <button type="button" onClick={() => copyText(recoveryPhrase, 'Seed phrase')} className="mt-3 flex items-center gap-2 rounded-lg border border-amber-700 px-3 py-2 text-xs font-bold text-amber-100"><Copy className="h-3.5 w-3.5" /> Copy Seed Phrase</button>
                   </div>
                 )}
               </>

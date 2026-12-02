@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, Copy, KeyRound, Send, Wallet } from 'lucide-react';
+import { addressProblem } from '../utils/numistaAddress';
 
 function formatNum(value) {
   return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 12 });
@@ -17,7 +18,11 @@ export default function DesktopWalletPanel({ active, onAddressChange, user, depo
   const [busy, setBusy] = React.useState('');
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
-  const validSendAddress = /^[Su][1-9A-HJ-NP-Za-km-z]{94,105}$/.test(sendAddress.trim());
+  const sendIssue = !wallet || !password
+    ? 'Open or unlock a wallet before sending.'
+    : addressProblem(sendAddress) ||
+      (!(Number(sendAmount) > 0) ? 'Amount must be greater than 0.'
+        : Number(sendAmount) > Number(wallet.unlockedBalance || 0) ? 'Amount exceeds your unlocked NUM balance.' : null);
 
   const loadWallets = React.useCallback(async () => {
     try {
@@ -180,7 +185,7 @@ export default function DesktopWalletPanel({ active, onAddressChange, user, depo
         Number(sendAmount)
       );
       setNotice(result.txHash
-        ? `Transaction submitted: ${result.txHash}`
+        ? `Transfer sent. Transaction hash: ${result.txHash}`
         : 'Transaction submitted. Check wallet history for its confirmation status.');
       setSendAddress('');
       setSendAmount('');
@@ -275,10 +280,10 @@ export default function DesktopWalletPanel({ active, onAddressChange, user, depo
               <input value={sendAddress} onChange={event => { setSendAddress(event.target.value); setReviewSend(false); }} maxLength={106} autoComplete="off" spellCheck="false" placeholder="Recipient S... or u... address" className="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2.5 font-mono text-xs text-white outline-none focus:border-amber-400" />
               <input type="number" min="0" step="0.000000000001" value={sendAmount} onChange={event => { setSendAmount(event.target.value); setReviewSend(false); }} placeholder="Amount in NUM" className="rounded-lg border border-slate-600 bg-slate-950 px-3 py-2.5 font-mono text-sm text-white outline-none focus:border-amber-400" />
               {!reviewSend
-                ? <button type="button" disabled={!validSendAddress || !(Number(sendAmount) > 0) || Boolean(busy)} onClick={() => setReviewSend(true)} className="rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 disabled:opacity-40">Review transfer</button>
+                ? <button type="button" disabled={Boolean(sendIssue) || Boolean(busy)} onClick={() => setReviewSend(true)} className="rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 disabled:opacity-40">Review transfer</button>
                 : <button type="button" disabled={Boolean(busy)} onClick={sendCoins} className="rounded-lg bg-rose-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-40">{busy === 'send' ? 'Sending…' : 'Confirm & send'}</button>}
             </div>
-            {sendAddress.trim() && !validSendAddress && <p role="alert" className="text-xs text-amber-300">Enter a 95–106 character Numista mainnet address starting with S or u.</p>}
+            {sendIssue && (sendAddress || sendAmount) && <p role="alert" className="text-xs text-amber-300">{sendIssue}</p>}
             {reviewSend && <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-800 bg-rose-950/40 p-3 text-sm text-rose-100"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />Send {sendAmount} NUM to <span className="break-all font-mono">{sendAddress.trim()}</span>? This cannot be undone.</p>}
           </section>
         )}

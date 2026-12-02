@@ -1,6 +1,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const DEFAULT_SERVER_URL = 'https://me.tail6f9a35.ts.net:10000';
+const configuredServerUrl = process.env.WORLD_TYCOON_SERVER_URL || DEFAULT_SERVER_URL;
+let serverUrl;
+try {
+  serverUrl = new URL(configuredServerUrl);
+} catch {
+  throw new Error('WORLD_TYCOON_SERVER_URL must be a public HTTPS origin.');
+}
+if (serverUrl.protocol !== 'https:' || serverUrl.username || serverUrl.password ||
+    serverUrl.pathname !== '/' || serverUrl.search || serverUrl.hash) {
+  throw new Error('WORLD_TYCOON_SERVER_URL must be a public HTTPS origin without credentials, a path, query or fragment.');
+}
+
 const binaryDir = path.join(__dirname, 'resources', 'bin', 'win');
 for (const name of ['monerod.exe', 'monero-wallet-cli.exe']) {
   if (!fs.existsSync(path.join(binaryDir, name))) {
@@ -29,7 +42,10 @@ module.exports = {
     to: 'bin/win',
     filter: ['monerod.exe', 'monero-wallet-cli.exe', '*.dll']
   }],
-  extraMetadata: { main: 'electron/allinone.cjs' },
+  extraMetadata: {
+    main: 'electron/allinone.cjs',
+    worldtycoonServerUrl: serverUrl.origin
+  },
   win: { target: [{ target: 'nsis', arch: ['x64'] }] },
   nsis: {
     oneClick: false,

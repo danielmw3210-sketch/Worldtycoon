@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const { LocalNodeController, assertAddress, assertThreads } = require('./allinone-node.cjs');
 
 const rewardAddress = `S${'1'.repeat(94)}`;
+const recoveryPhrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual adapt';
 
 function response(result) {
   return { ok: true, json: async () => ({ result }) };
@@ -75,7 +76,13 @@ test('node starts with persistent chain data and binds its RPC to loopback', asy
     ]);
     assert.equal(calls[0][2].cwd, node.chainDir);
 
-    await node.stop();
+    assert.deepEqual(await node.stop(), { stopped: true });
+    await node.restart();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(await node.stop(), { stopped: true });
+    const stoppedStatus = await node.getStatus();
+    assert.equal(stoppedStatus.online, false);
+    assert.equal(stoppedStatus.error, null);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -88,6 +95,7 @@ test('status reports node height and peers, and mining uses bounded RPC paramete
     const node = new LocalNodeController({
       userDataPath: path.join(root, 'user-data'),
       platform: 'win32',
+      startupTimeoutMs: 1000,
       fetchImpl: async (_url, options) => {
         const request = JSON.parse(options.body);
         requests.push(request);
@@ -95,25 +103,38 @@ test('status reports node height and peers, and mining uses bounded RPC paramete
           return response({
             height: 44,
             target_height: 50,
+            difficulty: 1200,
+            target: 120,
             incoming_connections_count: 2,
             outgoing_connections_count: 3
           });
         }
-        if (request.method === 'mining_status') return response({ active: true });
+        if (request.method === 'mining_status') return response({ active: true, speed: 45 });
         if (request.method === 'start_mining') return response({ status: 'OK' });
         return response({ status: 'OK' });
       }
     });
+    node.nodeProcess = new EventEmitter();
+    node.nodeExit = null;
+    node._appendLog('Found block at height 45', 'stdout');
 
     const status = await node.getStatus();
-    assert.deepEqual(status, {
+    const { logs, ...statusWithoutLogs } = status;
+    assert.deepEqual(statusWithoutLogs, {
       online: true,
       height: 44,
       targetHeight: 50,
+      incomingPeers: 2,
+      outgoingPeers: 3,
       peers: 5,
+      networkHashrate: 10,
+      hashrate: 45,
+      blocksFound: 1,
       isMining: true,
       miningError: null
     });
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /\[stdout\] Found block at height 45/);
 
     await node.startMining(rewardAddress, 3);
     assert.deepEqual(requests.at(-1), {
@@ -162,16 +183,31 @@ test('wallet creation stores the password in a temporary file, not process argum
       spawnProcess: (executable, args) => {
         seen.executable = executable;
         seen.args = args;
-        seen.passwordFile = args[args.indexOf('--password-file') + 1];
-        seen.passwordContents = fs.readFileSync(seen.passwordFile, 'utf8');
-        seen.walletPath = args[args.indexOf('--generate-new-wallet') + 1];
+        const passwordFile = args[args.indexOf('--password-file') + 1];
+        seen.passwordFile = passwordFile;
+        seen.passwordContents = fs.readFileSync(passwordFile, 'utf8');
+        const generateIndex = args.indexOf('--generate-new-wallet');
+        const walletIndex = args.indexOf('--wallet-file');
+        seen.walletPath = generateIndex >= 0 ? args[generateIndex + 1] : args[walletIndex + 1];
+        const command = args[args.indexOf('--command') + 1];
 
         const child = new EventEmitter();
         child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.stdin = { write: value => { seen.stdin = value; }, end: () => {} };
         child.kill = () => true;
         process.nextTick(() => {
-          fs.writeFileSync(`${seen.walletPath}.keys`, 'keys');
-          fs.writeFileSync(`${seen.walletPath}.address.txt`, rewardAddress);
+          if (generateIndex >= 0) {
+            fs.writeFileSync(`${seen.walletPath}.keys`, 'keys');
+            fs.writeFileSync(`${seen.walletPath}.address.txt`, rewardAddress);
+            child.stdout.emit('data', Buffer.from(`Address: ${rewardAddress}\nMnemonic seed: ${recoveryPhrase}\n`));
+          } else if (command === 'get_balance') {
+            child.stdout.emit('data', Buffer.from('Balance: 12.5000, unlocked balance: 4.2500\n'));
+          } else if (command.startsWith('transfer ')) {
+            child.stdout.emit('data', Buffer.from(`Transaction ID: ${'a'.repeat(64)}\n`));
+          } else if (command === 'seed') {
+            child.stdout.emit('data', Buffer.from(`Mnemonic seed: ${recoveryPhrase}\n`));
+          }
           child.emit('close', 0);
         });
         return child;
@@ -179,11 +215,23 @@ test('wallet creation stores the password in a temporary file, not process argum
     });
 
     const wallet = await node.createLocalWallet('launch_wallet', 'do-not-log-this');
-    assert.deepEqual(wallet, { name: 'launch_wallet', address: rewardAddress });
+    assert.deepEqual(wallet, { name: 'launch_wallet', address: rewardAddress, recoveryPhrase, recoveryPhraseError: null });
     assert.equal(seen.executable, path.join(binaryDir, 'monero-wallet-cli.exe'));
     assert.equal(seen.passwordContents, 'do-not-log-this\n');
     assert.equal(seen.args.includes('do-not-log-this'), false);
     assert.equal(fs.existsSync(seen.passwordFile), false);
+    assert.deepEqual(node.listWallets(), ['launch_wallet']);
+    assert.deepEqual(await node.getLocalWalletStatus('launch_wallet', 'do-not-log-this'), {
+      name: 'launch_wallet',
+      address: rewardAddress,
+      balance: 12.5,
+      unlockedBalance: 4.25
+    });
+    const sent = await node.sendLocalCoins('launch_wallet', 'do-not-log-this', rewardAddress, 0.125);
+    assert.deepEqual(sent, { submitted: true, txHash: 'a'.repeat(64) });
+    assert.equal(seen.stdin, 'y\n');
+    await assert.rejects(node.sendLocalCoins('launch_wallet', 'do-not-log-this', 'bad', 1), /valid Numista mainnet address/);
+    await assert.rejects(node.sendLocalCoins('launch_wallet', 'do-not-log-this', rewardAddress, 0), /amount greater than zero/);
     await assert.rejects(node.createLocalWallet('../outside', 'password'), /Wallet name/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -206,16 +254,36 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
 
   assert.equal(exposed.key, 'numistaDesktop');
   assert.deepEqual(Object.keys(exposed.api), [
-    'getNodeStatus', 'startMining', 'stopMining', 'createLocalWallet'
+    'getApiBaseUrl', 'getNodeStatus', 'startNode', 'stopNode', 'restartNode',
+    'startMining', 'stopMining', 'listWallets', 'openLocalWallet',
+    'createLocalWallet', 'getLocalWalletStatus', 'getWalletSeed', 'sendLocalCoins'
   ]);
+  await exposed.api.getApiBaseUrl();
   await exposed.api.getNodeStatus();
+  await exposed.api.startNode();
+  await exposed.api.stopNode();
+  await exposed.api.restartNode();
   await exposed.api.startMining(rewardAddress, 2);
   await exposed.api.stopMining();
+  await exposed.api.listWallets();
+  await exposed.api.openLocalWallet('wallet', 'password');
   await exposed.api.createLocalWallet('wallet', 'password');
+  await exposed.api.getLocalWalletStatus('wallet', 'password');
+  await exposed.api.getWalletSeed('wallet', 'password');
+  await exposed.api.sendLocalCoins('wallet', 'password', rewardAddress, 1);
   assert.deepEqual(calls, [
+    ['numista:get-api-base-url'],
     ['numista:get-node-status'],
+    ['numista:start-node'],
+    ['numista:stop-node'],
+    ['numista:restart-node'],
     ['numista:start-mining', rewardAddress, 2],
     ['numista:stop-mining'],
-    ['numista:create-local-wallet', 'wallet', 'password']
+    ['numista:list-wallets'],
+    ['numista:open-wallet', 'wallet', 'password'],
+    ['numista:create-wallet', 'wallet', 'password'],
+    ['numista:get-wallet-status', 'wallet', 'password'],
+    ['numista:get-wallet-seed', 'wallet', 'password'],
+    ['numista:send-coins', 'wallet', 'password', rewardAddress, 1]
   ]);
 });

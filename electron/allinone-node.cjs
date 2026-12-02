@@ -7,6 +7,7 @@ const path = require('node:path');
 const RPC_URL = 'http://127.0.0.1:48081';
 const ADDRESS_RE = /^S[1-9A-HJ-NP-Za-km-z]{49,119}$/;
 const WALLET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;
+const MAX_WALLET_CLI_OUTPUT = 128 * 1024;
 
 function assertAddress(address) {
   if (typeof address !== 'string' || !ADDRESS_RE.test(address)) {
@@ -28,6 +29,40 @@ function assertWalletInput(name, password) {
       /[\0\r\n]/.test(password)) {
     throw new Error('Wallet password must be 1-256 characters without line breaks.');
   }
+}
+
+function assertCoinTransfer(address, amount) {
+  assertAddress(address);
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || amount > 1e12) {
+    throw new Error('Enter a NUM amount greater than zero and no more than 1,000,000,000,000.');
+  }
+  if (Number(amount.toFixed(12)) !== amount) {
+    throw new Error('NUM amounts can have no more than 12 decimal places.');
+  }
+}
+
+function parseWalletBalance(output) {
+  const cleanOutput = output.replace(/\x1b\[[0-9;]*m/g, '');
+  const match = cleanOutput.match(/Balance:\s*([\d,]+(?:\.\d+)?)[\s,;]+unlocked balance:\s*([\d,]+(?:\.\d+)?)/i);
+  if (!match) throw new Error('Wallet CLI returned an unreadable balance response.');
+  return {
+    balance: Number(match[1].replace(/,/g, '')),
+    unlockedBalance: Number(match[2].replace(/,/g, ''))
+  };
+}
+
+function extractSeedPhrase(output) {
+  const lines = output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map(line => line.trim());
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!/mnemonic|seed/i.test(lines[index])) continue;
+    const candidates = [lines[index].replace(/^.*?(?:mnemonic(?: seed)?|seed)(?: phrase)?\s*[:=]\s*/i, ''),
+      lines[index + 1] || ''];
+    for (const candidate of candidates) {
+      const words = candidate.trim().split(/\s+/);
+      if (words.length === 25 && words.every(word => /^[a-z]+$/i.test(word))) return words.join(' ');
+    }
+  }
+  return null;
 }
 
 function wait(ms) {
@@ -61,6 +96,9 @@ class LocalNodeController {
     this.nodeProcess = null;
     this.nodeError = null;
     this.nodeExit = null;
+    this.logs = [];
+    this.logBuffers = { stdout: '', stderr: '' };
+    this.blocksFound = 0;
   }
 
   _binary(name) {
@@ -95,6 +133,7 @@ class LocalNodeController {
     fs.mkdirSync(this.walletDir, { recursive: true });
     this.nodeError = null;
     this.nodeExit = null;
+    this.logBuffers = { stdout: '', stderr: '' };
     this.nodeProcess = this.spawnProcess(daemonPath, [
       '--non-interactive',
       '--data-dir', this.chainDir,
@@ -103,14 +142,43 @@ class LocalNodeController {
     ], {
       cwd: this.chainDir,
       windowsHide: true,
-      stdio: 'ignore'
+      stdio: ['ignore', 'pipe', 'pipe']
     });
     this.nodeProcess.once('error', error => { this.nodeError = error; });
     this.nodeProcess.once('exit', (code, signal) => {
       this.nodeExit = { code, signal };
+      this._flushLogBuffers();
     });
+    this._attachLogStream(this.nodeProcess.stdout, 'stdout');
+    this._attachLogStream(this.nodeProcess.stderr, 'stderr');
+    this._appendLog('Node process starting.');
 
     return this.waitUntilReady();
+  }
+
+  _attachLogStream(stream, source) {
+    if (!stream?.on) return;
+    stream.on('data', chunk => {
+      const combined = this.logBuffers[source] + chunk.toString('utf8');
+      const lines = combined.split(/\r?\n/);
+      this.logBuffers[source] = lines.pop() || '';
+      for (const line of lines) this._appendLog(line, source);
+    });
+  }
+
+  _flushLogBuffers() {
+    for (const source of ['stdout', 'stderr']) {
+      if (this.logBuffers[source]) this._appendLog(this.logBuffers[source], source);
+      this.logBuffers[source] = '';
+    }
+  }
+
+  _appendLog(message, source = 'node') {
+    const line = String(message).replace(/\x1b\[[0-9;]*m/g, '').trim();
+    if (!line) return;
+    if (/found block|block found|successfully mined/i.test(line)) this.blocksFound += 1;
+    this.logs.push(`${new Date().toISOString()} [${source}] ${line}`);
+    if (this.logs.length > 300) this.logs.splice(0, this.logs.length - 300);
   }
 
   async waitUntilReady() {
@@ -137,7 +205,45 @@ class LocalNodeController {
   }
 
   async getStatus() {
-    const info = await this._rpc('get_info');
+    const exited = !this.nodeProcess || Boolean(this.nodeExit);
+    if (exited) {
+      return {
+        online: false,
+        error: this.nodeError?.message || (this.nodeExit && this.nodeExit.code !== 0
+          ? `Node exited (code ${this.nodeExit.code ?? 'unknown'}).`
+          : null),
+        height: 0,
+        targetHeight: 0,
+        incomingPeers: 0,
+        outgoingPeers: 0,
+        peers: 0,
+        networkHashrate: 0,
+        hashrate: 0,
+        blocksFound: this.blocksFound,
+        isMining: false,
+        logs: this.logs.slice(-200)
+      };
+    }
+
+    let info;
+    try {
+      info = await this._rpc('get_info');
+    } catch (error) {
+      return {
+        online: false,
+        error: error.message,
+        height: 0,
+        targetHeight: 0,
+        incomingPeers: 0,
+        outgoingPeers: 0,
+        peers: 0,
+        networkHashrate: 0,
+        hashrate: 0,
+        blocksFound: this.blocksFound,
+        isMining: false,
+        logs: this.logs.slice(-200)
+      };
+    }
     let miningStatus = null;
     let miningError = null;
     try {
@@ -145,15 +251,28 @@ class LocalNodeController {
     } catch (error) {
       miningError = error.message;
     }
+    const incomingPeers = Number(info.incoming_connections_count) || 0;
+    const outgoingPeers = Number(info.outgoing_connections_count) || 0;
+    const targetSeconds = Number(info.target) || 120;
     return {
       online: true,
       height: Number(info.height) || 0,
       targetHeight: Number(info.target_height) || Number(info.height) || 0,
-      peers: (Number(info.incoming_connections_count) || 0) +
-        (Number(info.outgoing_connections_count) || 0),
+      incomingPeers,
+      outgoingPeers,
+      peers: incomingPeers + outgoingPeers,
+      networkHashrate: Math.round((Number(info.difficulty) || 0) / targetSeconds),
+      hashrate: Number(miningStatus?.speed) || 0,
+      blocksFound: this.blocksFound,
       isMining: Boolean(miningStatus?.active),
-      miningError
+      miningError,
+      logs: this.logs.slice(-200)
     };
+  }
+
+  async restart() {
+    await this.stop();
+    return this.start();
   }
 
   async startMining(address, threads) {
@@ -190,8 +309,9 @@ class LocalNodeController {
 
     const passwordFile = path.join(this.walletDir, `.password-${crypto.randomUUID()}`);
     fs.writeFileSync(passwordFile, `${password}\n`, { flag: 'wx', mode: 0o600 });
+    let generationOutput = '';
     try {
-      await this._runWalletCli([
+      generationOutput = await this._runWalletCli([
         '--generate-new-wallet', walletPath,
         '--password-file', passwordFile,
         '--daemon-address', RPC_URL,
@@ -206,26 +326,135 @@ class LocalNodeController {
     if (!fs.existsSync(`${walletPath}.keys`)) {
       throw new Error('Wallet CLI exited without creating the wallet key file.');
     }
-    const address = this._readWalletAddress(walletPath);
+    const address = this._readWalletAddress(walletPath) ||
+      (generationOutput.match(ADDRESS_RE) || [])[0];
     if (!address) throw new Error('Wallet CLI did not create a valid mainnet address file.');
-    return { name, address };
+    if (!this._readWalletAddress(walletPath)) {
+      fs.writeFileSync(`${walletPath}.address.txt`, address, 'utf8');
+    }
+    let recoveryPhrase = extractSeedPhrase(generationOutput);
+    let recoveryPhraseError = null;
+    if (!recoveryPhrase) {
+      try {
+        recoveryPhrase = extractSeedPhrase(await this._walletCommand(walletPath, password, 'seed'));
+      } catch (error) {
+        recoveryPhraseError = error.message;
+      }
+    }
+    return { name, address, recoveryPhrase, recoveryPhraseError };
   }
 
-  _runWalletCli(args) {
+  _walletPath(name) {
+    if (typeof name !== 'string' || !WALLET_NAME_RE.test(name)) {
+      throw new Error('Wallet name must use 1-48 letters, numbers, underscores, or hyphens.');
+    }
+    return path.join(this.walletDir, name);
+  }
+
+  listWallets() {
+    if (!fs.existsSync(this.walletDir)) return [];
+    return fs.readdirSync(this.walletDir)
+      .filter(file => file.endsWith('.keys') && fs.statSync(path.join(this.walletDir, file)).isFile())
+      .map(file => file.slice(0, -5))
+      .filter(name => WALLET_NAME_RE.test(name))
+      .sort((a, b) => a.localeCompare(b));
+  }
+
+  async openLocalWallet(name, password) {
+    assertWalletInput(name, password);
+    const walletPath = this._walletPath(name);
+    if (!fs.existsSync(`${walletPath}.keys`)) throw new Error('That wallet does not exist in the local wallet folder.');
+    return this.getLocalWalletStatus(name, password);
+  }
+
+  async getLocalWalletStatus(name, password) {
+    assertWalletInput(name, password);
+    const walletPath = this._walletPath(name);
+    if (!fs.existsSync(`${walletPath}.keys`)) throw new Error('That wallet does not exist in the local wallet folder.');
+    const output = await this._walletCommand(walletPath, password, 'get_balance');
+    const balance = parseWalletBalance(output);
+    let address = this._readWalletAddress(walletPath);
+    if (!address) {
+      const addressOutput = await this._walletCommand(walletPath, password, 'address');
+      address = (addressOutput.match(ADDRESS_RE) || [])[0] || null;
+      if (address) fs.writeFileSync(`${walletPath}.address.txt`, address, 'utf8');
+    }
+    if (!address) throw new Error('Wallet CLI did not return a valid mainnet receive address.');
+    return { name, address, ...balance };
+  }
+
+  async getWalletSeed(name, password) {
+    assertWalletInput(name, password);
+    const walletPath = this._walletPath(name);
+    if (!fs.existsSync(`${walletPath}.keys`)) throw new Error('That wallet does not exist in the local wallet folder.');
+    const output = await this._walletCommand(walletPath, password, 'seed');
+    const recoveryPhrase = extractSeedPhrase(output);
+    if (!recoveryPhrase) throw new Error('Wallet CLI did not return a recognizable recovery phrase.');
+    return { recoveryPhrase };
+  }
+
+  async sendLocalCoins(name, password, address, amount) {
+    assertWalletInput(name, password);
+    assertCoinTransfer(address, amount);
+    const walletPath = this._walletPath(name);
+    if (!fs.existsSync(`${walletPath}.keys`)) throw new Error('That wallet does not exist in the local wallet folder.');
+    const amountText = Number(amount).toFixed(12).replace(/0+$/, '').replace(/\.$/, '');
+    const output = await this._walletCommand(
+      walletPath,
+      password,
+      `transfer ${address} ${amountText}`,
+      'y\n'
+    );
+    const txHash = output.match(/\b[a-f0-9]{64}\b/i)?.[0] || null;
+    if (/^\s*(?:Error|Failed):/im.test(output)) {
+      throw new Error(output.trim().slice(-1000));
+    }
+    if (!txHash) {
+      throw new Error('Wallet CLI did not confirm a transaction hash. Check wallet history before attempting this transfer again.');
+    }
+    return { submitted: true, txHash };
+  }
+
+  async _walletCommand(walletPath, password, command, input = '') {
+    const passwordFile = path.join(this.walletDir, `.password-${crypto.randomUUID()}`);
+    fs.mkdirSync(this.walletDir, { recursive: true });
+    fs.writeFileSync(passwordFile, `${password}\n`, { flag: 'wx', mode: 0o600 });
+    try {
+      return await this._runWalletCli([
+        '--wallet-file', walletPath,
+        '--password-file', passwordFile,
+        '--daemon-address', RPC_URL,
+        '--numista-mainnet',
+        '--command', command
+      ], input);
+    } finally {
+      fs.rmSync(passwordFile, { force: true });
+    }
+  }
+
+  _runWalletCli(args, input = '') {
     const walletCliPath = this._binary('monero-wallet-cli.exe');
     if (!fs.existsSync(walletCliPath)) throw new Error('Bundled monero-wallet-cli.exe is missing.');
     return new Promise((resolve, reject) => {
       const child = this.spawnProcess(walletCliPath, args, {
         cwd: this.walletDir,
         windowsHide: true,
-        stdio: 'ignore'
+        stdio: ['pipe', 'pipe', 'pipe']
       });
       let settled = false;
+      let output = '';
+      const appendOutput = chunk => {
+        output = `${output}${chunk.toString('utf8')}`.slice(-MAX_WALLET_CLI_OUTPUT);
+      };
+      child.stdout?.on('data', appendOutput);
+      child.stderr?.on('data', appendOutput);
+      if (input) child.stdin?.write(input);
+      child.stdin?.end();
       const timeout = setTimeout(() => {
         if (settled) return;
         settled = true;
         child.kill();
-        reject(new Error('Wallet creation timed out.'));
+        reject(new Error('Wallet CLI timed out.'));
       }, 120000);
       child.once('error', error => {
         if (settled) return;
@@ -238,10 +467,10 @@ class LocalNodeController {
         settled = true;
         clearTimeout(timeout);
         if (code !== 0) {
-          reject(new Error(`Wallet CLI failed with exit code ${code}.`));
+          reject(new Error(`Wallet CLI failed with exit code ${code}${output.trim() ? `: ${output.trim().slice(-1000)}` : '.'}`));
           return;
         }
-        resolve();
+        resolve(output);
       });
     });
   }
@@ -255,7 +484,7 @@ class LocalNodeController {
 
   async stop() {
     const child = this.nodeProcess;
-    if (!child || this.nodeExit) return;
+    if (!child || this.nodeExit) return { stopped: true };
 
     try {
       await this._rpc('stop_daemon', {}, 3000);
@@ -263,9 +492,12 @@ class LocalNodeController {
       console.warn(`Numista stop_daemon request failed; sending SIGTERM: ${error.message}`);
     }
 
-    if (await this._waitForExit(child, 5000)) return;
+    if (await this._waitForExit(child, 5000)) return { stopped: true };
     child.kill('SIGTERM');
-    await this._waitForExit(child, 3000);
+    if (!await this._waitForExit(child, 3000)) {
+      throw new Error('Numista node did not stop after the shutdown request.');
+    }
+    return { stopped: true };
   }
 
   _waitForExit(child, timeoutMs) {

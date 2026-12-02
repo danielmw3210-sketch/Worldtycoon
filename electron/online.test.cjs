@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const configPath = require.resolve('../electron-builder.online.cjs');
+const apiClientModule = import('../src/apiClient.js');
 
 function configFor(value) {
   if (value === undefined) delete process.env.WORLD_TYCOON_SERVER_URL;
@@ -66,4 +67,93 @@ test('online window loads the shared server and keeps other origins out', async 
   assert.equal(prevented, true);
   assert.equal(opened[0], 'https://checkout.example.com/');
   assert.equal(handlers.open({ url: 'https://other.example.com/' }).action, 'deny');
+});
+
+test('API requests use the configured server origin and safely decode JSON responses', async () => {
+  const { createApiFetch, installApiClient, readApiJson, resolveApiBaseUrl } = await apiClientModule;
+  assert.equal(resolveApiBaseUrl({
+    desktopApiBaseUrl: 'https://game.example.com:10000/',
+    pageOrigin: 'http://127.0.0.1:3000'
+  }), 'https://game.example.com:10000');
+  assert.throws(() => resolveApiBaseUrl({
+    desktopApiBaseUrl: 'https://game.example.com/game',
+    pageOrigin: 'http://127.0.0.1:3000'
+  }), /must be an HTTP\(S\) origin/);
+
+  const requests = [];
+  const apiFetch = createApiFetch({
+    apiBaseUrl: 'https://game.example.com:10000',
+    pageOrigin: 'http://127.0.0.1:49152',
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      return new Response(JSON.stringify({ username: 'test-player' }), {
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+  });
+  const response = await apiFetch('/api/auth/register?source=desktop', { method: 'POST' });
+  assert.equal(requests[0].url, 'https://game.example.com:10000/api/auth/register?source=desktop');
+  assert.equal(requests[0].init.method, 'POST');
+  assert.deepEqual(await readApiJson(response), { username: 'test-player' });
+
+  const rendererWindow = {
+    location: { origin: 'http://127.0.0.1:49152' },
+    numistaDesktop: {},
+    fetch: async url => {
+      requests.push({ url });
+      return new Response('[]', { headers: { 'Content-Type': 'application/json' } });
+    }
+  };
+  installApiClient(rendererWindow, 'https://game.example.com:10000');
+  await rendererWindow.fetch('/api/plots');
+  assert.equal(requests.at(-1).url, 'https://game.example.com:10000/api/plots');
+});
+
+test('API client converts HTML and malformed JSON into clear errors', async () => {
+  const { createApiFetch, readApiJson } = await apiClientModule;
+  const apiFetch = createApiFetch({
+    apiBaseUrl: 'https://game.example.com',
+    pageOrigin: 'http://127.0.0.1:49152',
+    fetchImpl: async () => new Response('<html>not an API</html>', {
+      headers: { 'Content-Type': 'text/html' }
+    })
+  });
+  const response = await apiFetch('/api/auth/register');
+  assert.equal(response.status, 502);
+  await assert.rejects(readApiJson(response), /non-JSON response/);
+
+  const invalidJsonClient = createApiFetch({
+    apiBaseUrl: 'https://game.example.com',
+    pageOrigin: 'http://127.0.0.1:49152',
+    fetchImpl: async () => new Response('{not json', {
+      headers: { 'Content-Type': 'application/json' }
+    })
+  });
+  const invalidJsonResponse = await invalidJsonClient('/api/auth/register');
+  await assert.rejects(readApiJson(invalidJsonResponse), /invalid JSON/);
+});
+
+test('API client reports server errors and unreachable origins clearly', async () => {
+  const { createApiFetch, readApiJson } = await apiClientModule;
+  const failingClient = createApiFetch({
+    apiBaseUrl: 'https://game.example.com',
+    pageOrigin: 'http://127.0.0.1:49152',
+    fetchImpl: async () => new Response(JSON.stringify({ error: 'Registration is disabled' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' }
+    })
+  });
+  const response = await failingClient('/api/auth/register');
+  await assert.rejects(readApiJson(response), error => {
+    assert.match(error.message, /Registration is disabled/);
+    assert.equal(error.status, 403);
+    return true;
+  });
+
+  const offlineClient = createApiFetch({
+    apiBaseUrl: 'https://game.example.com',
+    pageOrigin: 'http://127.0.0.1:49152',
+    fetchImpl: async () => { throw new TypeError('network down'); }
+  });
+  await assert.rejects(offlineClient('/api/auth/register'), /Unable to reach the Worldtycoon API/);
 });

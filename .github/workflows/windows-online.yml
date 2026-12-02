@@ -70,6 +70,8 @@ jobs:
           }
           Write-Host "Prepared Numista $($release.tag_name) binaries in resources/bin/win."
       - run: npm run desktop:build:allinone:win
+        env:
+          WORLD_TYCOON_SERVER_URL: ${{ inputs.server_url }}
       - uses: actions/upload-artifact@v4
         with:
           name: Worldtycoon-Windows-allinone-installer

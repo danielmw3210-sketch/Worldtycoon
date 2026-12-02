@@ -264,8 +264,9 @@ npm run desktop:build:online:win
 
 Replace the example with the actual public HTTPS origin, without a path. The
 installer is written to `steam-build/online/`. Alternatively, run the **Build
-Windows online installer** GitHub Actions workflow manually and enter the
-server origin; download the installer from the workflow run's artifacts.
+Windows desktop installers** GitHub Actions workflow manually on `main` and
+enter `server_url`; the run produces both online and All-in-One installer
+artifacts.
 After testing it on Windows, attach the `.exe` to a GitHub Release and share
 that release link. The workflow does not publish a release automatically.
 The installer is unsigned unless signing is configured separately, so Windows
@@ -279,11 +280,18 @@ returning from checkout does not automatically reopen the desktop window.
 
 The separate All-in-One installer includes the Numista mainnet daemon and
 wallet CLI. It starts `monerod.exe` on loopback RPC port 48081 and keeps chain
-data under the user's Electron `userData/numista-chain` directory, so the
-blockchain database persists across application updates. Its Desktop Node &
-Miner bar shows sync height and peers and starts/stops RandomX solo mining for
-an `S...` reward address. Closing the app asks the daemon to stop and falls
-back to terminating its process.
+data and wallets under the user's Electron `userData/numista-chain` directory,
+so they persist across application updates. The desktop workspace has Game,
+Node, Mining, Wallet, and Explorer tabs. The game stays mounted while switching
+tabs; node and solo mining controls operate on the persistent background
+daemon. The wallet tab supports local wallet creation/opening, balances,
+receive-address copying, and confirmed NUM sends. Back up the recovery phrase
+offline and verify every destination before sending; transfers are irreversible.
+Closing the app asks the daemon to stop and falls back to terminating its process.
+
+The local game UI sends `/api/*` requests to the configured public HTTPS
+`WORLD_TYCOON_SERVER_URL`. Local node status, mining, and wallet controls
+continue to use the loopback daemon RPC; its RPC port must not be exposed.
 
 The GitHub Actions workflow downloads the latest
 `numista-windows-x64.zip` release from `danielmw3210-sketch/numstacoin`,
@@ -294,9 +302,11 @@ installer and the separate All-in-One installer. The workflow does not publish
 either installer to a GitHub Release automatically.
 
 To build locally, place `monerod.exe`, `monero-wallet-cli.exe`, and their
-required runtime DLLs in `resources/bin/win/`, then run:
+required runtime DLLs in `resources/bin/win/`, configure the public API origin,
+then run:
 
 ```powershell
+$env:WORLD_TYCOON_SERVER_URL = "https://game.example.com"
 npm run desktop:build:allinone:win
 ```
 

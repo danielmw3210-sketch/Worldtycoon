@@ -23,16 +23,28 @@ import SoldierModal from './components/SoldierModal';
 import ResourceManagementModal from './components/ResourceManagementModal';
 import AdminModal from './components/AdminModal';
 import TransactionToast from './components/TransactionToast';
-import DesktopNodeMinerBar from './components/DesktopNodeMinerBar';
+import DesktopWorkspaceNav from './components/DesktopWorkspaceNav';
+import DesktopNodeDashboard from './components/DesktopNodeDashboard';
+import DesktopMiningPanel from './components/DesktopMiningPanel';
+import DesktopWalletPanel from './components/DesktopWalletPanel';
+import DesktopExplorerPanel from './components/DesktopExplorerPanel';
 
 export default function App() {
   const { user, activeModal, setActiveModal, loading } = useGame();
   const hasDesktopNode = typeof window !== 'undefined' && Boolean(window.numistaDesktop);
+  const [desktopTab, setDesktopTab] = React.useState('game');
+  const [desktopWalletAddress, setDesktopWalletAddress] = React.useState('');
 
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (user && params.has('onramp')) setActiveModal('buy_crypto');
   }, [user, setActiveModal]);
+
+  React.useEffect(() => {
+    if (!hasDesktopNode || desktopTab !== 'game') return undefined;
+    const frame = requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    return () => cancelAnimationFrame(frame);
+  }, [hasDesktopNode, desktopTab]);
 
   if (loading) {
     return (
@@ -50,43 +62,48 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0b0e14]">
-      {/* Top Header */}
-      <Navbar />
-      {hasDesktopNode && <DesktopNodeMinerBar />}
+      {hasDesktopNode && <DesktopWorkspaceNav activeTab={desktopTab} onSelect={setDesktopTab} />}
 
-      {/* Main Interactive Map & Gaming Floor */}
-      <main className="flex-1 relative min-h-[480px]">
-        <MapView />
-      </main>
+      <div className={hasDesktopNode && desktopTab !== 'game' ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+        <Navbar />
+        <main className="relative min-h-[480px] flex-1">
+          <MapView />
+        </main>
 
-      {/* Auth Modal: Display if user not logged in or explicitly clicked */}
-      {(!user || activeModal === 'auth') && (
-        <AuthModal onLoginSuccess={() => setActiveModal(null)} />
+        {(!user || activeModal === 'auth') && (
+          <AuthModal onLoginSuccess={() => setActiveModal(null)} />
+        )}
+
+        {activeModal === 'plot_details' && <PlotDetailsModal />}
+        {activeModal === 'town_hall' && <TownHallView />}
+        {activeModal === 'bank' && <BankModal />}
+        {activeModal === 'auction' && <AuctionHouseModal />}
+        {activeModal === 'stock' && <StockBrokerModal />}
+        {activeModal === 'miner' && <BrowserMinerModal />}
+        {activeModal === 'buy_crypto' && <BuyCryptoModal />}
+        {activeModal === 'wallet_details' && <WalletStatus />}
+        {activeModal === 'sync_settings' && <BlockchainSyncModal />}
+        {activeModal === 'explorer' && <BlockExplorerModal />}
+        {activeModal === 'account' && <AccountModal />}
+        {activeModal === 'deeds' && <DeedsModal />}
+        {activeModal === 'peerage' && <PeerageModal />}
+        {activeModal === 'castles' && <CastlesModal />}
+        {activeModal === 'coins' && <CoinCollectionModal />}
+        {activeModal === 'army' && <ArmyModal />}
+        {activeModal === 'soldiers' && <SoldierModal />}
+        {activeModal === 'resources' && <ResourceManagementModal />}
+        {activeModal === 'admin' && <AdminModal />}
+        <TransactionToast />
+      </div>
+
+      {hasDesktopNode && (
+        <>
+          <div className={desktopTab === 'node' ? 'block flex-1' : 'hidden'}><DesktopNodeDashboard active={desktopTab === 'node'} /></div>
+          <div className={desktopTab === 'mining' ? 'block flex-1' : 'hidden'}><DesktopMiningPanel active={desktopTab === 'mining'} walletAddress={desktopWalletAddress} /></div>
+          <div className={desktopTab === 'wallet' ? 'block flex-1' : 'hidden'}><DesktopWalletPanel active={desktopTab === 'wallet'} onAddressChange={setDesktopWalletAddress} /></div>
+          <div className={desktopTab === 'explorer' ? 'block flex-1' : 'hidden'}><DesktopExplorerPanel active={desktopTab === 'explorer'} /></div>
+        </>
       )}
-
-      {/* Active Modals */}
-      {activeModal === 'plot_details' && <PlotDetailsModal />}
-      {activeModal === 'town_hall' && <TownHallView />}
-      {activeModal === 'bank' && <BankModal />}
-      {activeModal === 'auction' && <AuctionHouseModal />}
-      {activeModal === 'stock' && <StockBrokerModal />}
-      {activeModal === 'miner' && <BrowserMinerModal />}
-      {activeModal === 'buy_crypto' && <BuyCryptoModal />}
-      {activeModal === 'wallet_details' && <WalletStatus />}
-      {activeModal === 'sync_settings' && <BlockchainSyncModal />}
-      {activeModal === 'explorer' && <BlockExplorerModal />}
-      {activeModal === 'account' && <AccountModal />}
-      {activeModal === 'deeds' && <DeedsModal />}
-      {activeModal === 'peerage' && <PeerageModal />}
-      {activeModal === 'castles' && <CastlesModal />}
-      {activeModal === 'coins' && <CoinCollectionModal />}
-      {activeModal === 'army' && <ArmyModal />}
-      {activeModal === 'soldiers' && <SoldierModal />}
-      {activeModal === 'resources' && <ResourceManagementModal />}
-      {activeModal === 'admin' && <AdminModal />}
-
-      {/* Real-time Toasts */}
-      <TransactionToast />
     </div>
   );
 }

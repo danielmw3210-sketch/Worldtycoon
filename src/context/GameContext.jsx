@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useMining } from './useMining';
+import { requestApiJson } from '../apiClient.js';
 
 const GameContext = createContext(null);
 
@@ -76,19 +77,13 @@ export function GameProvider({ children }) {
 
   // Auth Functions
   const login = async (username, password) => {
-  const res = await fetch('/api/auth/login', {
+    const data = await requestApiJson('/api/auth/login', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({ username, password })
   });
-
-  const data = await res.json();
-
-  if (!res.ok) {
-    throw new Error(data.error || 'Login failed');
-  }
 
   const authUser = {
     username: data.username,
@@ -114,19 +109,13 @@ export function GameProvider({ children }) {
 };
 
 const register = async (username, password) => {
-  const res = await fetch('/api/auth/register', {
+  const data = await requestApiJson('/api/auth/register', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({ username, password })
   });
-
-  const data = await res.json();
-
-  if (!res.ok) {
-    throw new Error(data.error || 'Registration failed');
-  }
 
   const authUser = {
     username: data.username,

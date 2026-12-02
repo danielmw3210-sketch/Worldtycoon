@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useGame } from '../context/GameContext';
 import GameSprite from './GameSprite';
 import { buildingSprite, itemSprite } from './sprites';
+import { requestApiJson } from '../apiClient.js';
 
 export default function AuthModal({ onLoginSuccess }) {
   const { setUser, setActiveModal, addToast } = useGame();
@@ -22,21 +23,21 @@ export default function AuthModal({ onLoginSuccess }) {
     try {
       setLoading(true);
       // Try wallet-login (blockchain identity) first, fall back to legacy login
-      const res = await fetch('/api/auth/wallet-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: id, password: pw })
-      });
-      const data = await res.json();
-      if (!res.ok) {
+      let data;
+      try {
+        data = await requestApiJson('/api/auth/wallet-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: id, password: pw })
+        });
+      } catch (walletLoginError) {
+        if (walletLoginError.status !== 400 && walletLoginError.status !== 401) throw walletLoginError;
         // Fallback: try legacy username+password login (for older accounts)
-        const res2 = await fetch('/api/auth/login', {
+        const data2 = await requestApiJson('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: id.replace(/^@/, ''), password: pw })
         });
-        const data2 = await res2.json();
-        if (!res2.ok) throw new Error(data.error || data2.error || 'Login failed');
         const authObj = { username: data2.username, displayHandle: data2.username, role: data2.role || 'user', token: data2.token, address: null };
         localStorage.setItem('goldnumista_user', JSON.stringify(authObj));
         setUser(authObj);
@@ -68,13 +69,11 @@ export default function AuthModal({ onLoginSuccess }) {
     e?.preventDefault();
     try {
       setLoading(true);
-      const res = await fetch('/api/auth/wallet-register', {
+      const data = await requestApiJson('/api/auth/wallet-register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({})
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Registration failed');
       const authObj = {
         username: data.username,
         displayHandle: data.displayHandle || data.username,

@@ -23,9 +23,11 @@ import SoldierModal from './components/SoldierModal';
 import ResourceManagementModal from './components/ResourceManagementModal';
 import AdminModal from './components/AdminModal';
 import TransactionToast from './components/TransactionToast';
+import DesktopNodeMinerBar from './components/DesktopNodeMinerBar';
 
 export default function App() {
   const { user, activeModal, setActiveModal, loading } = useGame();
+  const hasDesktopNode = typeof window !== 'undefined' && Boolean(window.numistaDesktop);
 
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -50,6 +52,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#0b0e14]">
       {/* Top Header */}
       <Navbar />
+      {hasDesktopNode && <DesktopNodeMinerBar />}
 
       {/* Main Interactive Map & Gaming Floor */}
       <main className="flex-1 relative min-h-[480px]">

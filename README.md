@@ -192,7 +192,8 @@ RPC details. Its testnet scripts and ports are not mainnet configuration.
 | `npm run server` | Start the Express API server (default port 3001) |
 | `npm run build` | Create the production frontend in `dist/` |
 | `npm run desktop:build:online:win` | Build a Windows installer for a configured shared HTTPS server |
-| `npm run test:desktop` | Check online installer URL configuration |
+| `npm run desktop:build:allinone:win` | Build the Windows local-node and solo-mining installer |
+| `npm run test:desktop` | Test desktop installer and local-node IPC behavior |
 | `npm start` | Start the Express server |
 | `npm run test:simulated-e2e` | Run the simulated signup-to-conquest and regression suite |
 
@@ -273,6 +274,35 @@ the hosted game's frontend must also be built and deployed on the server.
 
 External HTTPS links, including payment checkout, open in the default browser;
 returning from checkout does not automatically reopen the desktop window.
+
+## Windows All-in-One node and miner
+
+The separate All-in-One installer includes the Numista mainnet daemon and
+wallet CLI. It starts `monerod.exe` on loopback RPC port 48081 and keeps chain
+data under the user's Electron `userData/numista-chain` directory, so the
+blockchain database persists across application updates. Its Desktop Node &
+Miner bar shows sync height and peers and starts/stops RandomX solo mining for
+an `S...` reward address. Closing the app asks the daemon to stop and falls
+back to terminating its process.
+
+The GitHub Actions workflow downloads the latest
+`numista-windows-x64.zip` release from `danielmw3210-sketch/numstacoin`,
+verifies its published SHA-256 digest when available, and stages the daemon,
+wallet CLI, and adjacent runtime DLLs in the ignored
+`resources/bin/win/` directory. It then builds both the existing online
+installer and the separate All-in-One installer. The workflow does not publish
+either installer to a GitHub Release automatically.
+
+To build locally, place `monerod.exe`, `monero-wallet-cli.exe`, and their
+required runtime DLLs in `resources/bin/win/`, then run:
+
+```powershell
+npm run desktop:build:allinone:win
+```
+
+The All-in-One installer is written to `steam-build/allinone/`. Initial
+mainnet synchronization may take a long time and use substantial disk space.
+Keep the daemon RPC bound to loopback; do not expose port 48081 publicly.
 
 ## Project layout
 

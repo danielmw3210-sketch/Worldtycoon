@@ -12,7 +12,8 @@
     "steam:build:win": "npm run build && electron-builder --win dir",
     "steam:build:linux": "npm run build && electron-builder --linux dir",
     "desktop:build:online:win": "electron-builder --config electron-builder.online.cjs --win nsis --publish never",
-    "test:desktop": "node --test electron/online.test.cjs",
+    "desktop:build:allinone:win": "npm run build && electron-builder --config electron-builder.allinone.cjs --win nsis --publish never",
+    "test:desktop": "node --test electron/online.test.cjs electron/allinone-node.test.cjs",
     "test:simulated-e2e": "node server/test-phase0.mjs",
     "server": "node server/index.js",
     "start": "node server/index.js"

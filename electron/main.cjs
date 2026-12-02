@@ -52,7 +52,10 @@ async function startGame() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      ...(process.env.NUMISTA_ALL_IN_ONE === '1'
+        ? { preload: path.join(__dirname, 'preload.cjs') }
+        : {})
     }
   });
 

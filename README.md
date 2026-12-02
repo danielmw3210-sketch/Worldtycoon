@@ -1,110 +1,100 @@
 # Worldtycoon
 
-**Worldtycoon is live and production-ready. Numista Mainnet is live.** The
-hosted game is available at <https://me.tail6f9a35.ts.net:10000>. Numista
-Mainnet has mined more than 4,400 blocks; its seed peer is
-`79.72.95.24:48080`, and the public remote daemon RPC is
-<https://me.tail6f9a35.ts.net>.
+Worldtycoon is a UK land, settlement, economy, diplomacy, and warfare strategy
+game. Claim plots, develop settlements, gather resources, craft equipment,
+build armies, form guilds, and contest territory. The project includes a
+React/Vite frontend, Express game server, Numista asset integration, browser
+mining, and Windows desktop apps.
 
-Worldtycoon is a UK land, settlement, economy, diplomacy, and warfare game
-backed by Numista blockchain assets and deeds. It has a React/Vite frontend,
-Express backend, browser mining, and Windows desktop applications.
+The game can run against a local simulated chain for development and tests, or
+use a compatible Numista node and wallet RPC when explicitly configured for
+live mainnet or testnet operations. Simulation does not create real blockchain
+transactions. The currently configured hosted game is
+<https://me.tail6f9a35.ts.net:10000>; verify the active server URL before
+building an online desktop installer.
 
-## Live features
+## Game systems
 
-### Core strategy and economy
+- **Land and settlements:** Explore the seeded UK grid of 3,500 plots by
+  default. Claim a deed, collect property income, and upgrade a Peasant Lodge
+  through level 10. Level 5 becomes a Motte-and-Bailey; level 10 becomes a
+  player-owned Castle Keep.
+- **Resources and construction:** Every claimed plot produces free wood.
+  Build resource structures, a Forge, Resource Mint, Barracks, or Stable.
+  Resource stockpiles are held per plot and support crafting and minting.
+- **Equipment and armies:** Forge weapons, armor, and helmets; equip soldiers;
+  purchase peerage to recruit troops; then march, fight, besiege, and capture
+  territory. Hostile marches require an active war and a confirmed silver
+  payroll.
+- **Guilds and diplomacy:** Create guilds with roles, shared treasuries, and
+  guild power. Peace, Joint Attack, and Trade/Tribute treaties have block-height
+  deadlines and collateral. Treaty breaches and missed obligations settle
+  according to their terms.
+- **Markets and finance:** List plots for direct sale, bid in asset auctions,
+  manage NUM deposits and interest, and trade whole stock shares.
+- **Numista and desktop:** Use the browser RandomX miner and configured PPLNS
+  Stratum pool. The Windows All-in-One app provides Game, Node, Mining, Wallet,
+  and Explorer tabs; the online installer connects to a shared hosted game.
+- **Assets and artwork:** Confirmed deeds, equipment, resource/metal assets,
+  and battle reports can be represented on chain where supported. Six local
+  sprite atlases supply settlement, resource, troop, equipment, and treasure
+  artwork.
 
-- Claim UK land plots and own on-chain deeds; develop settlements through
-  levels 1–10 and collect property income.
-- Build resource and metal mines, gather wood, iron, tin, copper, silver, and
-  gold, and forge bronze and iron equipment for soldiers.
-- Trade through the marketplace and auctions, manage a bank, and invest in
-  stocks.
-- Explore the UK map, build castles, recruit and equip soldiers, and grow a
-  settlement into a strategic stronghold.
+## Land and settlement progression
 
-### Diplomacy, warfare, and marching armies (v1.1)
+The default grid is 50 columns by 70 rows. Plot names, locations, rarity, and
+base prices are generated deterministically from the configured seed.
 
-- Found Player Guilds with member roles, guild power, and shared treasuries.
-- Propose time-based, blockchain-anchored Peace, Joint Attack, and
-  Trade/Tribute treaties. Treaties use collateral deposits; missed deadlines
-  and peace breaches trigger automatic collateral slashing.
-- Declare Player vs. Player and Guild vs. Guild wars, resolve conflicts, and
-  track battle outcomes.
-- View live marching armies, routes, missions, and ETAs on the UK map.
+| Rarity | Generation weight | Base price |
+| --- | ---: | ---: |
+| Common | 40% | 50 NUM |
+| Uncommon | 25% | 500 NUM |
+| Rare | 15% | 5,000 NUM |
+| Super Rare | 8% | 50,000 NUM |
+| Epic | 5% | 500,000 NUM |
+| Legendary | 4% | 5,000,000 NUM |
+| Mythic | 2% | 50,000,000 NUM |
+| Transcendent | 1% | 500,000,000 NUM |
 
-### Blockchain, mining, and desktop apps
+| Settlement level | Form and milestone | Structure slots |
+| ---: | --- | ---: |
+| 1-4 | Peasant Lodge | 1-4 |
+| 5-9 | Motte-and-Bailey (level 5: 500 max integrity) | 5-9 |
+| 10 | Castle Keep (1,000 max integrity) | 10 |
 
-- Use RandomX browser mining and the Numista PPLNS Stratum pool.
-- Download the standalone **Online Windows Installer** to play the hosted
-  game, or the **All-in-One Windows Desktop App** for integrated **Game**,
-  **Node**, **Mining**, and **Wallet** tabs.
-- Link the All-in-One wallet's `S...` primary address for solo mining, create
-  or open wallets, send NUM, and reveal/copy the recovery seed for offline
-  backup.
-- Explore Numista blocks, transactions, network status, and on-chain assets.
+The starting plot has 100 maximum integrity; level 5 and level 10 milestones
+raise maximum integrity to 500 and 1,000 respectively. Each level unlocks one
+additional structure slot. A structure type can only be built once on a plot.
 
-- **UK land map:** A deterministic, seeded registry of 3,500 plots by default
-  (50 columns × 70 rows). Plot rarity, prices, labels, and legacy resource deposits
-  are generated from the configured grid seed. Hand-authored landmarks are
-  pinned to the map.
-- **Land and settlement progression:** Claim a plot, develop its Peasant Lodge
-  through level 10, and collect accrued property income. Level 5 becomes a
-  Motte-and-Bailey; level 10 becomes a player-owned Castle Keep.
-- **Plot resources:** Every claimed plot produces 5 wood per hour for free.
-  Build resource structures on any settlement for unlimited wood, iron, tin,
-  copper, silver, or gold production. Their output scales with settlement level,
-  and stockpiles belong to the plot.
-- **Forge and armies:** Build a Settlement Forge, craft bronze and iron weapons
-  or armor, equip soldiers, recruit troops, form armies, and march or siege.
-  Army marches and attacks use a distance-based silver payroll.
-- **Guilds and diplomacy:** Found guilds with configurable NUM fees, manage
-  member roles and a shared treasury, and view guild power and player badges.
-  Peace, joint-attack, and trade/tribute treaties use block-height deadlines,
-  NUM collateral, and a canonical hash anchored through the chain adapter.
-  Joint-attack completion is recorded from confirmed battle reports; missed
-  deadlines and peace breaches settle collateral automatically.
-- **Wars and marching armies:** Declare player or guild wars, resolve them by
-  peace or surrender, and track battle score. The UK map shows animated army
-  routes, mission and ETA; recalling an army credits unused march time for a
-  later movement.
-- **Game artwork:** Claimed settlements appear on the map from zoom level 6;
-  zoom in to see additional buildings. Settlement, resource, troop, equipment,
-  and metal artwork also appears in their respective panels. Artwork is bundled
-  locally in `public/assets` and is included in production builds.
-- **Owner-issued assets:** A Resource Mint lets the owner issue any stored
-  resource as a fungible Numista asset, or issue silver and gold as coins or
-  bars. Stock is reserved while the transaction is pending and restored if it
-  definitively fails.
-- **Administrator dashboard:** Shows the active network/readiness, in-game and
-  native NUM supply and treasury balance, and aggregate plot prices in NUM with
-  GBP launch-reference estimates. Plot asking/base totals are not market values,
-  and the GBP reference is not live liquidity or a redemption quote.
-- **Other game systems:** Peerage, castles, town-hall taxes, banking, stocks,
-  auctions, coin collections, account/deed views, and blockchain explorers.
-- **Mining:** The browser worker can connect to the built-in PPLNS Stratum
-  pool or another configured endpoint. The legacy REST mining-job/share
-  endpoints remain disabled; the Stratum service is separate. The Windows
-  All-in-One app enables solo mining after its local node synchronizes.
-- **Chain modes:** Use a local simulated chain for development, or connect a
-  compatible Numista daemon and wallet RPC for mainnet or testnet operations.
+Income starts at `plot price / 1,440 hours * 0.2`, rounded to four decimal
+places, and multiplies by 1.25 with each settlement level. Each upgrade costs
+`plot price * 0.4 * current level`. The table shows the resulting progression
+for a 50 NUM Common plot; other plot prices scale proportionally.
 
-### Settlement progression and buildings
+| Level | Upgrade cost to this level | Cumulative upgrade spend | Income per hour |
+| ---: | ---: | ---: | ---: |
+| 1 | - | 0 NUM | 0.0069 NUM |
+| 2 | 20 NUM | 20 NUM | 0.0086 NUM |
+| 3 | 40 NUM | 60 NUM | 0.0108 NUM |
+| 4 | 60 NUM | 120 NUM | 0.0135 NUM |
+| 5 | 80 NUM | 200 NUM | 0.0168 NUM |
+| 6 | 100 NUM | 300 NUM | 0.0211 NUM |
+| 7 | 120 NUM | 420 NUM | 0.0263 NUM |
+| 8 | 140 NUM | 560 NUM | 0.0329 NUM |
+| 9 | 160 NUM | 720 NUM | 0.0411 NUM |
+| 10 | 180 NUM | 900 NUM | 0.0514 NUM |
 
-| Settlement level | Milestone |
-| ---: | --- |
-| 1–4 | Peasant Lodge settlement |
-| 5–9 | Motte-and-Bailey |
-| 10 | Castle Keep (1,000 maximum integrity) |
+Uncollected property income is capped at 24 hours. Common-plot level 10
+therefore accrues at most about 1.2336 NUM before collection.
 
-Each settlement level allows one additional structure slot, up to 10. The
-current structure catalogue has eight distinct options; duplicate structures
-are not allowed. All resource buildings can be built on any settlement.
+## Structures and resource production
 
-| Structure | Production | Build cost |
-| --- | ---: | --- |
-| Settlement Forge | — | 12 wood + 2 iron |
-| Resource Mint | — | 12 wood + 2 iron |
+| Structure | Base production | Build cost |
+| --- | ---: | ---: |
+| Settlement Forge | - | 12 wood + 2 iron |
+| Resource Mint | - | 12 wood + 2 iron |
+| Barracks | - | 20 wood + 4 iron |
+| Stable | - | 24 wood + 6 iron |
 | Woodcutter Camp | 15 wood/hour | 10 wood |
 | Iron Mine | 8 iron/hour | 12 wood |
 | Tin Mine | 7 tin/hour | 12 wood |
@@ -112,21 +102,125 @@ are not allowed. All resource buildings can be built on any settlement.
 | Silver Mine | 3.5 silver/hour | 16 wood + 2 iron |
 | Gold Mine | 2 gold/hour | 20 wood + 4 iron |
 
-The listed hourly rates are multiplied by settlement level (and structure
-level). The free 5 wood/hour is additional and does not scale. Legacy deposit
-values are retained in saved data but no longer limit production. Production
-ticks while the server is running; offline time is not accrued. The starting
-stockpile includes 24 wood and 6 iron. Bronze equipment consumes
-tin and copper; iron equipment consumes iron. Production rates are game values,
-not real-world extraction rates. Resource assets use 1,000 chain units per
-resource unit; coin and bar assets retain their fine-gram representation.
-Existing silver assets and newly minted silver resource units can both pay army
-payroll.
+Mine and Woodcutter output is multiplied by settlement level; structures are
+currently built at level 1. Every claimed plot also produces 5 wood/hour.
+Storage capacity is 250
+units of each resource per settlement level, and offline production catch-up
+is capped at 72 hours. Legacy deposit values do not limit production. The
+default starting stockpile is 24 wood and 6 iron. These are game rates, not
+real-world extraction rates.
 
-**Mainnet feature scope:** Resource and metal asset issuance is disabled on
-mainnet; resource production and equipment crafting remain available in the
-game. On-chain deeds and supported currency operations use the configured
-Numista asset and wallet RPC services.
+## Crafting, troops, and warfare
+
+A Forge is required to craft or repair equipment. Crafting consumes the
+materials listed below. Combat can damage equipment; repairs restore full
+durability at a resource cost based on the item's wear.
+
+| Equipment | Slot | Attack | Defense | HP bonus | Durability | Crafting cost |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| Bronze Sword | Weapon | 4 | - | - | 80 | 2 wood + 1 tin + 1 copper |
+| Iron Sword | Weapon | 7 | - | - | 120 | 2 wood + 2 iron |
+| War Bow | Weapon | 3 | - | - | 70 | 3 wood |
+| Bronze Mail | Armor | - | 4 | +15 | 100 | 2 wood + 2 tin + 2 copper |
+| Iron Mail | Armor | - | 7 | +25 | 140 | 2 wood + 4 iron |
+| Bronze Helmet | Helmet | - | 2 | +8 | 60 | 1 wood + 1 tin + 1 copper |
+| Iron Helmet | Helmet | - | 3 | +12 | 90 | 1 wood + 2 iron |
+
+Peerage is required before recruiting troops. Archers require a Barracks and
+cavalry require a Stable. Recruitment is limited to 1-100 soldiers per order.
+
+| Troop | NUM per soldier | Required building | HP | Attack | Defense | Speed |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Levy Spearman | 1 | - | 100 | 6 | 2 | 1 |
+| Bowman | 3 | Barracks | 75 | 8 | 1 | 1 |
+| Light Cavalry | 8 | Stable | 130 | 12 | 5 | 2 |
+
+| Peerage | NUM cost |
+| --- | ---: |
+| Baron / Baroness | 10 |
+| Viscount / Viscountess | 25 |
+| Earl / Countess | 50 |
+| Marquess / Marchioness | 100 |
+| Duke / Duchess | 250 |
+| Sovereign Elector | 500 |
+
+Soldiers consume 0.1 wood/hour from their home plot; when upkeep cannot be
+paid, they accumulate arrears and gradually lose health. A hostile march costs
+0.01 fine grams of player-issued silver per soldier per tile, paid and
+confirmed before the army departs. Sieges resolve every five minutes. Plot
+repairs cost 10 wood + 2 iron and restore up to 250 integrity, capped at the
+plot's maximum.
+
+## Economy, markets, and chain units
+
+| System | Current default |
+| --- | --- |
+| Town Hall tax | 3.5% |
+| Secondary-market sale tax | 5% |
+| Stock trading | Whole shares; 1.5% broker fee and 1% tax on trades |
+| Bank | 9.2% base annual interest rate |
+| Guild founding | 25 NUM by default (`NUMISTA_GUILD_FOUNDING_FEE_NUM`) |
+| NUM transfer network fee | Flat 0.05 NUM |
+| Silver asset mint fee | 0.08 NUM per gram |
+| Gold asset mint fee | 1.25 NUM per gram |
+| Live Crown Treasury reward | 0.25 NUM per confirmed block (configurable) |
+| PPLNS pool fee | 2% of rewards (configurable) |
+| PPLNS share window | 1,000 shares (configurable) |
+| Mining payout threshold | 0.25 NUM |
+| Fallback mining round reward | 50 NUM when a block template has no expected reward |
+| Auction duration | 1-168 hours |
+| Auction minimum starting bid | 0.05 NUM |
+| Direct plot-sale minimum | 1 NUM |
+
+Payment quote defaults are separate from the GBP launch-reference estimate and
+are not live market or redemption prices:
+
+| Quote currency | Price for 1 NUM |
+| --- | ---: |
+| GBP | 0.025 GBP |
+| EUR | 0.52 EUR |
+| USD | 0.58 USD |
+| USDT | 0.58 USDT |
+| XMR | 0.0035 XMR |
+
+The auction house supports plots, minted pre-1920 coins, and peerage titles.
+Direct plot listings and auctions are implemented; a generalized order book
+with matching and cancellation is not. Marketplace taxes apply to confirmed
+secondary-market sales.
+
+The game asset layer represents 1 NUM as 1,000 integer units (0.001 NUM
+precision). The native Numista wallet uses 12 decimal atomic units per NUM.
+Resource assets use 1,000 chain units per resource unit; silver and gold
+coin/bar assets are denominated in fine grams. Resource Mint buildings can
+issue stored resources and plot metal; resource and metal asset issuance is
+disabled on mainnet.
+
+The admin dashboard reports aggregate base/asking plot prices and a configurable
+GBP launch-reference estimate. In the default simulated E2E world, the base
+plot total is 22,305,168,400 NUM (about GBP 5,576,292,100 at the 0.25 GBP/NUM
+reference). This is a nominal calculation, not market value, liquidity,
+collateral, or a redemption promise.
+
+## Mining, blockchain, and desktop apps
+
+- Browser mining uses a RandomX worker and can connect to the built-in PPLNS
+  Stratum pool or another configured endpoint. The pool uses the rates above;
+  actual block rewards come from the connected node when available. The legacy
+  REST mining-job/share endpoints remain disabled.
+- The Windows **Online Installer** connects to a shared hosted game. The
+  **All-in-One Desktop App** adds Game, Node, Mining, Wallet, and Explorer tabs,
+  local wallet creation/opening, confirmed NUM sends, and solo mining after the
+  local node synchronizes.
+- The game supports `simulate`, `live`, `auto`, and `off` chain modes. See
+  [Chain modes](#chain-modes) for their behavior and mainnet requirements.
+- The administrator dashboard shows chain readiness, in-game/native NUM supply
+  and treasury balances, and plot price estimates. Browser, settlement,
+  equipment, and treasure artwork is bundled in `public/assets`.
+
+Live operations require a compatible Numista daemon and authenticated wallet
+RPC. Keep both services private. Mainnet configuration and asset identity are
+validated before chain operations are enabled; simulation is for development
+and testing only.
 
 ## Project structure
 
@@ -339,13 +433,11 @@ and falls back to terminating its process.
 
 ### Live mainnet
 
-Numista Mainnet is live with 4,400+ mined blocks. The seed peer is
-`79.72.95.24:48080`; the public remote daemon RPC is
-`https://me.tail6f9a35.ts.net`, and the hosted game is
-`https://me.tail6f9a35.ts.net:10000`. Worldtycoon is live and production-ready.
-The hosted game can be played without syncing a local chain. Local node data
-can require substantial disk space and sync time; keep the local daemon RPC
-bound to loopback.
+The hosted game can be played without syncing a local chain. Mainnet and
+hosted-service availability are operational state, not guarantees made by this
+README; check the configured server and network status before use. Local node
+data can require substantial disk space and sync time; keep the local daemon
+RPC bound to loopback.
 
 The local game UI sends `/api/*` requests to the configured public HTTPS
 `WORLD_TYCOON_SERVER_URL`. Local node status, mining, and wallet controls
@@ -477,3 +569,29 @@ and provision persistent storage for `server/data/`. The `deploy/` directory
 contains Nginx and systemd examples; adapt them to the host before enabling
 services. The VPS helper currently needs review against the Node.js engine
 requirement above.
+
+### Production readiness checklist
+
+Before accepting players or enabling chain-backed operations:
+
+1. Configure a unique `NUMISTA_SESSION_SECRET` and administrator password in a
+   private environment file. Set `NUMISTA_DATA_DIR` to durable storage outside
+   the checkout, and restrict access to the data directory, wallet files, and
+   backups.
+2. Verify `NUMISTA_CHAIN_MODE`, `NUMISTA_NETWORK`, daemon and wallet RPC
+   endpoints, issuer identity, treasury address, and currency asset ID all
+   belong to the same intended network. Do not use the testnet-specific
+   `deploy/numistad.service` or `deploy/numista-wallet-rpc.service` for
+   mainnet.
+3. Keep daemon and wallet RPC private. Expose only the game through the HTTPS
+   reverse proxy, and confirm firewall rules do not allow public access to RPC
+   ports.
+4. Check `/api/network/capabilities` and the administrator dashboard after
+   startup. Confirm the reported mode and network readiness are what you
+   expect; do not treat a running web server as proof that live chain
+   operations are ready.
+5. Back up persistent game state, transaction queues, account data, wallet
+   files, and Stripe order state (if configured) before upgrades or
+   maintenance. Restrict backups as carefully as the live files. Before
+   resuming after a restore or network change, reconcile pending transactions
+   against the intended chain and do not replay jobs from another network.

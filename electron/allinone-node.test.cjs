@@ -192,6 +192,35 @@ test('mining REST failures are surfaced instead of reported as successful', asyn
   }
 });
 
+test('mining status endpoint failures are included in node status', async () => {
+  const root = tempDirectory();
+  try {
+    const node = new LocalNodeController({
+      userDataPath: path.join(root, 'user-data'),
+      platform: 'win32',
+      fetchImpl: async url => {
+        if (url.endsWith('/json_rpc')) {
+          return response({
+            height: 44,
+            target_height: 50,
+            incoming_connections_count: 0,
+            outgoing_connections_count: 1
+          });
+        }
+        return { ok: false, status: 404 };
+      }
+    });
+    node.nodeProcess = new EventEmitter();
+
+    const status = await node.getStatus();
+    assert.equal(status.online, true);
+    assert.equal(status.isMining, false);
+    assert.match(status.miningError, /mining_status endpoint returned HTTP 404/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('wallet creation stores the password in a temporary file, not process arguments', async () => {
   const root = tempDirectory();
   try {

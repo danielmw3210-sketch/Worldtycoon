@@ -59,6 +59,7 @@ export default function DesktopMiningPanel({ active, walletAddress }) {
         </header>
 
         {error && <p role="alert" className="rounded-lg border border-rose-900 bg-rose-950/50 p-3 text-sm text-rose-200">{error}</p>}
+        {status?.miningError && <p role="alert" className="rounded-lg border border-amber-900 bg-amber-950/50 p-3 text-sm text-amber-200">Mining status unavailable: {status.miningError}</p>}
         {message && <p role="status" className="rounded-lg border border-emerald-900 bg-emerald-950/50 p-3 text-sm text-emerald-200">{message}</p>}
 
         <section className="grid gap-3 sm:grid-cols-3">

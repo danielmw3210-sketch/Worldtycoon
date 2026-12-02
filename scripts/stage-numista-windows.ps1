@@ -11,32 +11,27 @@ $outputPath = Join-Path (Get-Location) 'resources/bin/win'
 New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
 try {
   Invoke-WebRequest -Uri "$releaseBase/$archiveName" -OutFile $archivePath -UseBasicParsing
-
-  $hasSums = $false
-  try {
-    Invoke-WebRequest -Uri "$releaseBase/SHA256SUMS.txt" -OutFile $sumsPath -UseBasicParsing
-    $hasSums = $true
-  } catch {
-    $statusCode = $_.Exception.Response.StatusCode.value__
-    if ($statusCode -ne 404) { throw }
-    Write-Host 'SHA256SUMS.txt is not published; continuing without checksum verification.'
+  Invoke-WebRequest -Uri "$releaseBase/SHA256SUMS.txt" -OutFile $sumsPath -UseBasicParsing
+  $checksumLine = Get-Content $sumsPath |
+    Where-Object { $_ -match '^\s*[a-fA-F0-9]{64}\s+\*?numista-windows-x64\.zip\s*$' } |
+    Select-Object -First 1
+  if (-not $checksumLine) {
+    throw "SHA256SUMS.txt does not contain a checksum for $archiveName."
+  }
+  $checksumMatch = [regex]::Match(
+    $checksumLine,
+    '^\s*(?<hash>[a-fA-F0-9]{64})\s+\*?numista-windows-x64\.zip\s*$'
+  )
+  if (-not $checksumMatch.Success) {
+    throw "SHA256SUMS.txt contains an invalid checksum entry for $archiveName."
   }
 
-  if ($hasSums) {
-    $checksumLine = Get-Content $sumsPath |
-      Where-Object { $_ -match '^\s*[a-fA-F0-9]{64}\s+\*?.*numista-windows-x64\.zip\s*$' } |
-      Select-Object -First 1
-    if (-not $checksumLine -or $checksumLine -notmatch '^\s*([a-fA-F0-9]{64})\s+\*?(.*?)\s*$') {
-      throw "SHA256SUMS.txt does not contain a checksum for $archiveName."
-    }
-
-    $expectedHash = $Matches[1].ToUpperInvariant()
-    $actualHash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToUpperInvariant()
-    if ($actualHash -ne $expectedHash) {
-      throw "SHA-256 verification failed for $archiveName."
-    }
-    Write-Host "Verified SHA-256 for $archiveName."
+  $expectedHash = $checksumMatch.Groups['hash'].Value.ToUpperInvariant()
+  $actualHash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToUpperInvariant()
+  if ($actualHash -ne $expectedHash) {
+    throw "SHA-256 verification failed for $archiveName."
   }
+  Write-Host "Verified SHA-256 for $archiveName."
 
   Expand-Archive -Path $archivePath -DestinationPath $extractPath
   $requiredExecutables = @(
@@ -63,6 +58,15 @@ try {
     }
     $releaseDllHashes[$dll.Name] = $releaseHash
     Copy-Item -Path $dll.FullName -Destination $destination -Force
+  }
+
+  $daemonHelp = (& (Join-Path $outputPath 'monerod.exe') --help 2>&1 | Out-String)
+  if ($LASTEXITCODE -ne 0 -or $daemonHelp -notmatch '--numista-mainnet') {
+    throw 'Numista release daemon does not support --numista-mainnet.'
+  }
+  $walletHelp = (& (Join-Path $outputPath 'monero-wallet-cli.exe') --help 2>&1 | Out-String)
+  if ($LASTEXITCODE -ne 0 -or $walletHelp -notmatch '--numista-mainnet') {
+    throw 'Numista release wallet does not support --numista-mainnet.'
   }
 } finally {
   Remove-Item -Path $stageRoot -Recurse -Force

@@ -321,22 +321,26 @@ The local game UI sends `/api/*` requests to the configured public HTTPS
 `WORLD_TYCOON_SERVER_URL`. Local node status, mining, and wallet controls
 continue to use the loopback daemon RPC; its RPC port must not be exposed.
 
-The GitHub Actions workflow downloads the latest
-`numista-windows-x64.zip` release from `danielmw3210-sketch/numstacoin`,
-verifies its published SHA-256 digest when available, and stages the daemon,
-wallet CLI, wallet RPC, and runtime DLLs in the ignored
-`resources/bin/win/` directory. It then builds both the existing online
-installer and the separate All-in-One installer. The workflow does not publish
-either installer to a GitHub Release automatically.
+The All-in-One build downloads the latest `numista-windows-x64.zip` release
+from `danielmw3210-sketch/numstacoin`, requires and verifies the published
+`SHA256SUMS.txt` digest, and stages the daemon, wallet CLI, wallet RPC, and all
+runtime DLLs in the ignored `resources/bin/win/` directory. The GitHub Actions
+workflow runs this same staging step through the build command, then builds
+both the All-in-One and existing online installers. The workflow does not
+publish either installer to a GitHub Release automatically.
 
-To build locally, place `monerod.exe`, `monero-wallet-cli.exe`,
-`monero-wallet-rpc.exe`, and their required runtime DLLs in
-`resources/bin/win/`, configure the public API origin, then run:
+To build locally, configure the public API origin and run on Windows with
+PowerShell available:
 
 ```powershell
 $env:WORLD_TYCOON_SERVER_URL = "https://game.example.com"
 npm run desktop:build:allinone:win
 ```
+
+The command downloads and verifies the latest Numista binaries before building.
+To stage them without building, run
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/stage-numista-windows.ps1`.
+The binaries are also extracted into `resources/bin/win/`.
 
 The All-in-One installer is written to `steam-build/allinone/`. Players who only
 want the hosted game do not need to start or sync the local node. Initial

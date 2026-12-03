@@ -8,11 +8,11 @@ const { worldtycoonServerUrl } = require('../package.json');
 const WALLET_RPC_URL = 'http://127.0.0.1:48084/json_rpc';
 const ATOMIC_UNITS_PER_NUM = 1e12;
 const WALLET_NAME_RE = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,48}$/;
-const TRANSFER_ADDRESS_RE = /^[Su][1-9A-HJ-NP-Za-km-z]{94,105}$/;
+const TRANSFER_ADDRESS_RE = /^[sSuU][1-9A-HJ-NP-Za-km-z]{94,105}$/;
 
 function assertTransferAddress(address) {
   if (typeof address !== 'string' || !TRANSFER_ADDRESS_RE.test(address)) {
-    throw new Error('Enter a valid Numista mainnet address starting with S or u.');
+    throw new Error('Enter a valid Numista mainnet address starting with S or U.');
   }
 }
 

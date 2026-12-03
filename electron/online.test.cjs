@@ -162,17 +162,17 @@ test('API client reports server errors and unreachable origins clearly', async (
   await assert.rejects(offlineClient('/api/auth/register'), /Unable to reach the Worldtycoon API/);
 });
 
-test('solo-mining accepts S primary addresses and rejects u deposit subaddresses', async () => {
+test('solo-mining accepts S primary addresses and rejects U deposit subaddresses', async () => {
   const { isPrimaryMiningAddress } = await miningAddressModule;
   assert.equal(isPrimaryMiningAddress(`S${'1'.repeat(94)}`), true);
-  assert.equal(isPrimaryMiningAddress(`u${'1'.repeat(94)}`), false);
+  assert.equal(isPrimaryMiningAddress(`U${'1'.repeat(94)}`), false);
   assert.equal(isPrimaryMiningAddress('S-not-an-address'), false);
 });
 
 test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops its process', async () => {
   const handlers = {};
   const expectedAddress = `S${'1'.repeat(94)}`;
-  const expectedSubaddress = `u${'2'.repeat(94)}`;
+  const expectedSubaddress = `U${'2'.repeat(94)}`;
   const recoveryPhrase = 'abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual adapt';
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worldtycoon-wallet-rpc-'));
   const walletDir = path.join(root, 'user-data', 'numista-wallets');
@@ -297,13 +297,13 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     assert.deepEqual({ ...sentToSubaddress }, { submitted: true, txHash: 'a'.repeat(64) });
     for (const invalidAddress of [
       'not-an-address',
-      `U${'1'.repeat(94)}`,
-      `u${'0'.repeat(94)}`,
-      `u${'1'.repeat(93)}`
+      `T${'1'.repeat(94)}`,
+      `U${'0'.repeat(94)}`,
+      `U${'1'.repeat(93)}`
     ]) {
       await assert.rejects(
         handlers['numista:send-num'](event, 'test-player', 'wallet-password', invalidAddress, 0.125),
-        /valid Numista mainnet address starting with S or u/
+        /valid Numista mainnet address starting with S or U/
       );
     }
     assert.equal((await handlers['numista:get-open-wallet-status'](event)).address, expectedAddress);
@@ -396,13 +396,14 @@ test('Numista mainnet recipient validation accepts S and u addresses', async () 
   const { isNumistaMainnetAddress, addressProblem, withdrawProblem } = await import('../src/utils/numistaAddress.js');
   const body = '1'.repeat(94);
   assert.equal(isNumistaMainnetAddress(`  S${body}  `), true);
-  assert.equal(isNumistaMainnetAddress(`u${body}`), true);
+  assert.equal(isNumistaMainnetAddress(`U${body}`), true);
+  assert.equal(isNumistaMainnetAddress('UGM74XJMaxyQWdouZDCxdQfXk2GngMDEm75qESw9QJ6yeZXXosM8a6iHwhzQYiixNb8QQixPHAJ19V98ZrPxfW6P1KqWmQdgp'), true);
   assert.equal(isNumistaMainnetAddress(`S${'1'.repeat(105)}`), true);
   assert.equal(isNumistaMainnetAddress(`T${body}`), false);
   assert.equal(isNumistaMainnetAddress(`S${'1'.repeat(93)}`), false);
   assert.equal(isNumistaMainnetAddress(`S${'0'.repeat(94)}`), false);
   assert.match(addressProblem(`T${body}`), /start with S/);
-  const address = `u${body}`;
+  const address = `U${body}`;
   assert.equal(withdrawProblem({ address, amount: '1', balance: 5 }), null);
   assert.match(withdrawProblem({ address, amount: '0', balance: 5 }), /greater than 0/);
   assert.match(withdrawProblem({ address, amount: '9', balance: 5 }), /exceeds/);

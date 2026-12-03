@@ -727,14 +727,14 @@ test('deposit scanner filters by subaddress and credits each confirmed txid only
 test('player transfers resolve an assigned wallet/account index to its username', () => {
   const previousAddress = userManager.getUser('audit-counterparty').receiveAddress;
   userManager.getUser('audit-counterparty').receiveAddress = {
-    address: `u${'2'.repeat(94)}`,
+    address: `U${'2'.repeat(94)}`,
     accountIndex: 42,
     addressIndex: 0
   };
 
   try {
     assert.equal(resolvePlayerRecipient('wallet:42')?.username, 'audit-counterparty');
-    assert.equal(resolvePlayerRecipient(`u${'2'.repeat(94)}`)?.username, 'audit-counterparty');
+    assert.equal(resolvePlayerRecipient(`U${'2'.repeat(94)}`)?.username, 'audit-counterparty');
   } finally {
     userManager.getUser('audit-counterparty').receiveAddress = previousAddress;
   }

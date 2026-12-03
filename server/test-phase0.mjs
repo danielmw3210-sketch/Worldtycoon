@@ -558,7 +558,7 @@ async function main() {
         return reply({
           jsonrpc: '2.0',
           id: request.id,
-          result: { valid: /^[Su][1-9A-HJ-NP-Za-km-z]{94,105}$/.test(address), nettype: 'mainnet' }
+          result: { valid: /^[sSuU][1-9A-HJ-NP-Za-km-z]{94,105}$/.test(address), nettype: 'mainnet' }
         });
       }
       if (request.method === 'get_balance') {
@@ -1008,7 +1008,7 @@ async function main() {
       withdrawalSignup.status === 200 && withdrawalDepositJob.status === 'confirmed');
 
     const primaryAddress = `S${'1'.repeat(94)}`;
-    const subaddress = `u${'2'.repeat(94)}`;
+    const subaddress = 'UGM74XJMaxyQWdouZDCxdQfXk2GngMDEm75qESw9QJ6yeZXXosM8a6iHwhzQYiixNb8QQixPHAJ19V98ZrPxfW6P1KqWmQdgp';
     const withdrawPrimary = await api('/api/wallet/withdraw', {
       method: 'POST', user: withdrawalUser, body: { toAddress: ` ${primaryAddress} `, amount: 0.5 }
     });
@@ -1024,11 +1024,11 @@ async function main() {
     const withdrawSubaddress = await api('/api/wallet/withdraw', {
       method: 'POST', user: withdrawalUser, body: { toAddress: subaddress, amount: 0.75 }
     });
-    check('withdrawal accepts a u subaddress and converts NUM to atomic units',
+    check('withdrawal accepts a U subaddress and converts NUM to atomic units',
       withdrawSubaddress.status === 200 && nativeTransfers.at(-1) === 700_000_000_000);
     const subaddressTx = (await api('/api/wallet', { user: withdrawalUser })).json?.recentTransfers
       ?.find(tx => tx.txHash === withdrawSubaddress.json?.tx_hash);
-    check('u subaddress withdrawal is recorded as confirmed',
+    check('U subaddress withdrawal is recorded as confirmed',
       subaddressTx?.status === 'confirmed');
 
     const beforeFailedWithdrawal = Number((await api('/api/wallet', { user: withdrawalUser })).json?.available);

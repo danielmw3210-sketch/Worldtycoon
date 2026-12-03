@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { addressProblem, isNumistaMainnetAddress, withdrawProblem } from './numistaAddress.js';
 
 const primary = `S${'1'.repeat(94)}`;
-const subaddress = `u${'2'.repeat(94)}`;
+const subaddress = `U${'2'.repeat(94)}`;
 
 test('mainnet primary and subaddresses are accepted after trimming', () => {
   assert.equal(isNumistaMainnetAddress(primary), true);
@@ -18,4 +18,10 @@ test('withdrawal validation checks positive amount, minimum, and available balan
   assert.match(withdrawProblem({ ...valid, amount: 0.1 }), /Minimum withdrawal/);
   assert.match(withdrawProblem({ ...valid, amount: 3 }), /exceeds/);
   assert.match(withdrawProblem({ ...valid, address: 'invalid' }), /start with S/);
+});
+
+test('real U... game deposit subaddress is accepted', () => {
+  const real = 'UGM74XJMaxyQWdouZDCxdQfXk2GngMDEm75qESw9QJ6yeZXXosM8a6iHwhzQYiixNb8QQixPHAJ19V98ZrPxfW6P1KqWmQdgp';
+  assert.equal(isNumistaMainnetAddress(real), true);
+  assert.equal(addressProblem(real), null);
 });

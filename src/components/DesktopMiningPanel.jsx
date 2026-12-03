@@ -33,7 +33,7 @@ export default function DesktopMiningPanel({ active, walletAddress, onOpenWallet
 
   const isMining = status?.isMining === true;
   const validAddress = isPrimaryMiningAddress(address);
-  const isDepositAddress = address.trim().startsWith('u');
+  const isDepositAddress = /^[uU]/.test(address.trim());
   const targetHeight = Number(status?.targetHeight) || Number(status?.height) || 0;
   const height = Number(status?.height) || 0;
   const isSynced = status?.online === true && height >= targetHeight;

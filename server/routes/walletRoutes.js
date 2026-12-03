@@ -25,6 +25,7 @@ export function registerWalletRoutes(app, { requireSessionUser, requireUser, get
 app.get('/api/wallet', async (req, res) => {
   const username = requireSessionUser(req, res);
   if (!username) return;
+  await reconcileNativeWithdrawals(username);
   const user = userManager.getUser(username);
 
   if (user) {
@@ -53,12 +54,17 @@ app.post('/api/wallet/withdraw', async (req, res) => {
     const username = requireUser(req, res);
     if (!username) return;
     const toAddress = String(req.body?.toAddress || '').trim();
-    const grossAmount = +Number(req.body?.amount || 0).toFixed(4);
+    const requestedAmount = Number(req.body?.amount);
+    if (!Number.isFinite(requestedAmount)) {
+      return res.status(400).json({ error: 'Enter a valid withdrawal amount' });
+    }
+    const grossAmount = +requestedAmount.toFixed(4);
     const fee = +(Number(CONFIG.ECONOMY.TRANSFER_NETWORK_FEE_NUM) || 0.05).toFixed(4);
 
     const addressIssue = addressProblem(toAddress);
     if (addressIssue) return res.status(400).json({ error: addressIssue });
-    if (!(grossAmount >= 0.2)) return res.status(400).json({ error: 'Minimum withdrawal is 0.2000 NUM' });
+    if (!(grossAmount > 0)) return res.status(400).json({ error: 'Withdrawal amount must be greater than zero' });
+    if (grossAmount < 0.2) return res.status(400).json({ error: 'Minimum withdrawal is 0.2000 NUM' });
 
     const bal = chainLedger.getBalance(username);
     if (bal.available < grossAmount) {
@@ -72,18 +78,33 @@ app.post('/api/wallet/withdraw', async (req, res) => {
 
     const netNative = +(grossAmount - fee).toFixed(4);
     const vaultBal = await numistaRpc.getWalletBalance(0);
+    if (vaultBal.source === 'unavailable') {
+      return res.status(503).json({ error: vaultBal.error || 'Custodial vault native wallet is unavailable' });
+    }
     if (Number(vaultBal.unlockedBalance || 0) < netNative + 0.01) {
       return res.status(400).json({ error: 'Custodial vault native balance is currently maturing; try again in a few blocks' });
     }
 
-    // Lock player's in-game NUM and send native coins on-chain
+    // Reserve synchronously after the last preflight await, before broadcasting.
     chainLedger.lock(username, grossAmount);
     let payout;
     try {
       payout = await numistaRpc.sendTransfer({ toAddress, amountNum: netNative, accountIndex: 0 });
     } catch (err) {
-      chainLedger.unlock(username, grossAmount);
+      if (err.broadcastStatus === 'rejected') {
+        chainLedger.unlock(username, grossAmount);
+      }
+      if (err.broadcastStatus !== 'rejected') {
+        return res.status(503).json({
+          error: `Withdrawal broadcast status is unknown; ${grossAmount} NUM remains reserved. Check transaction status before retrying.`
+        });
+      }
       throw err;
+    }
+    if (!payout?.txHash) {
+      return res.status(503).json({
+        error: `Withdrawal broadcast status is unknown; ${grossAmount} NUM remains reserved. Check transaction status before retrying.`
+      });
     }
 
     chainLedger.settleSpend(username, grossAmount);
@@ -93,6 +114,8 @@ app.post('/api/wallet/withdraw', async (req, res) => {
       amount: -grossAmount,
       description: `Withdraw ${netNative} native NUM (${fee} NUM fee) to ${toAddress.slice(0, 10)}...`,
       txHash: payout.txHash,
+      type: 'native_withdrawal',
+      status: 'pending',
       assetId: NUM_ASSET_ID
     });
     chainLedger.recordChainMove({
@@ -100,6 +123,8 @@ app.post('/api/wallet/withdraw', async (req, res) => {
       amount: grossAmount,
       description: `Withdrawal redemption + ${fee} NUM fee from @${username}`,
       txHash: payout.txHash,
+      type: 'native_withdrawal',
+      status: 'pending',
       assetId: NUM_ASSET_ID
     });
 
@@ -108,7 +133,9 @@ app.post('/api/wallet/withdraw', async (req, res) => {
       grossAmount,
       fee,
       netNative,
+      status: 'pending',
       txHash: payout.txHash,
+      tx_hash: payout.txHash,
       wallet: walletView(username)
     });
   } catch (err) {
@@ -296,6 +323,23 @@ async function autoCreditNativeDepositsLocked(username, receiveAddress, receiveI
   })();
 }
 
+async function reconcileNativeWithdrawals(username) {
+  const pending = chainLedger.listFor(username, 200)
+    .filter(tx => tx.type === 'native_withdrawal' && tx.status === 'pending' && tx.txHash);
+  if (!pending.length) return;
+  const minConf = Number(CONFIG.CHAIN.CONFIRMATIONS) || 10;
+  await Promise.all(pending.map(async tx => {
+    try {
+      const transfer = await numistaRpc.getTransaction(tx.txHash);
+      if (!transfer || Number(transfer.blockHeight) <= 0 ||
+          Number(transfer.confirmations) < minConf) return;
+      chainLedger.updateTransactionStatus(tx.txHash, 'confirmed', Number(transfer.blockHeight));
+    } catch (err) {
+      console.warn(`[withdrawal] Could not reconcile ${tx.txHash}: ${err.message}`);
+    }
+  }));
+}
+
 app.post('/api/wallet/convert-to-game', async (req, res) => {
   try {
     const username = requireUser(req, res);
@@ -428,10 +472,8 @@ app.get('/api/wallet/receive', async (req, res) => {
       ...receiveInfo
     });
 
-    // Fire-and-forget so the receive endpoint stays responsive. The helper
-    // sweeps confirmed native deposits to the vault and queues the matching
-    // in-game mint. It is guarded by active jobs and by chain history, so it
-    // does not need a local "already credited" file.
+    // Keep the receive endpoint responsive; the reconciler persists the
+    // detected txids before a later refresh can enqueue them again.
     autoCreditNativeDeposits(username, receiveAddress, receiveInfo)
       .catch(err => console.warn('[deposit] Auto-credit failed:', err.message));
 
@@ -609,7 +651,9 @@ app.get('/api/wallet/portfolio', async (req, res) => {
 // Username-to-username transfer, settled on chain.
 app.post('/api/wallet/transfer', (req, res) => {
   try {
-    const { toUsername, amount } = req.body;
+    const toUsername = req.body?.recipient ?? req.body?.toUsername ??
+      req.body?.walletId ?? req.body?.accountId;
+    const amount = req.body?.amount;
     const username = requireUser(req, res);
     if (!username) return;
     const result = gameStore.transferToUser(username, toUsername, Number(amount));

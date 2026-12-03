@@ -338,7 +338,9 @@ class NumistaRpcBridge {
           skipWalletOpen: true
         });
       }
-      throw new Error(`Wallet-RPC error: ${message}`);
+      const error = new Error(`Wallet-RPC error: ${message}`);
+      if (method === 'transfer') error.broadcastStatus = 'rejected';
+      throw error;
     }
     this.isWalletOnline = true;
     return json.result;
@@ -586,6 +588,11 @@ class NumistaRpcBridge {
       get_tx_key: true,
       payment_id: paymentId
     });
+    if (!result?.tx_hash) {
+      const error = new Error('Wallet-RPC did not return a transaction hash');
+      error.broadcastStatus = result?.status === 'OK' ? 'unknown' : 'rejected';
+      throw error;
+    }
     return {
       txHash: result.tx_hash,
       txKey: result.tx_key,
@@ -622,12 +629,16 @@ class NumistaRpcBridge {
       ...(transfers.pending || []).map(transfer => ({ ...transfer, status: 'pending' })),
       ...(transfers.pool || []).map(transfer => ({ ...transfer, status: 'pending' }))
     ]
-      .filter(transfer => transfer.subaddr_index?.minor === addressIndex)
+      .filter(transfer => {
+        const minor = transfer.subaddr_index?.minor ?? transfer.subaddr_index;
+        return minor != null && Number(minor) === Number(addressIndex);
+      })
       .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
       .slice(0, 20)
       .map(transfer => ({
         txHash: transfer.txid,
         amount: this._toNum(transfer.amount),
+        subaddrIndex: Number(transfer.subaddr_index?.minor ?? transfer.subaddr_index),
         status: transfer.status,
         confirmations: transfer.confirmations || 0,
         timestamp: transfer.timestamp ? new Date(transfer.timestamp * 1000).toISOString() : null
@@ -648,7 +659,7 @@ class NumistaRpcBridge {
       pendingAtomic: String(subaddressBalance?.unconfirmed_balance ?? '0'),
       balance: this._toNum(subaddressBalance ? subaddressBalance.balance : balance.balance),
       unlockedBalance: this._toNum(subaddressBalance ? subaddressBalance.unlocked_balance : balance.unlocked_balance),
-      pendingBalance: this._toNum(balance.unconfirmed_balance),
+      pendingBalance: this._toNum(subaddressBalance?.unconfirmed_balance),
       incomingTransfers: incoming
     };
   }

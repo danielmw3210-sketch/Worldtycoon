@@ -20,6 +20,7 @@ import { CONFIG } from '../config.js';
 import { dataPath } from './dataPaths.js';
 import { NUM_ASSET_ID, fromUnits, normalizeNum } from '../data/deedRegistry.js';
 import { userManager } from '../data/users.js';
+import { numToAtomic } from './chainActivityStore.js';
 
 function round(n, places = 6) {
   return +(Number(n) || 0).toFixed(places);
@@ -28,6 +29,8 @@ function round(n, places = 6) {
 class ChainLedger {
   constructor({ adapter = null, file } = {}) {
     this.adapter = adapter;
+    this.database = null;
+    this.inDatabaseTransaction = false;
     this.file = file || process.env.NUMISTA_LEDGER_FILE || dataPath('ledgerState.json');
     this.state = {
       bootstrapped: false,
@@ -38,11 +41,88 @@ class ChainLedger {
     this.load();
   }
 
-  configure({ adapter }) {
+  configure({ adapter, database }) {
     if (adapter) this.adapter = adapter;
+    if (database && database !== this.database) this.attachDatabase(database);
   }
 
   /* ---- persistence ---- */
+
+  attachDatabase(database) {
+    this.database = database;
+    database.exec('PRAGMA busy_timeout = 5000');
+    database.exec(`CREATE TABLE IF NOT EXISTS chain_balances (
+      username TEXT PRIMARY KEY,
+      chain_settled REAL NOT NULL,
+      pending REAL NOT NULL,
+      locked REAL NOT NULL,
+      updated_at TEXT NOT NULL
+    )`);
+    const rows = database.prepare('SELECT username, chain_settled FROM chain_balances').all();
+    if (!rows.length) {
+      const insert = database.prepare(
+        'INSERT OR IGNORE INTO chain_balances (username, chain_settled, pending, locked, updated_at) VALUES (?, ?, ?, ?, ?)'
+      );
+      const timestamp = new Date().toISOString();
+      for (const [username, balance] of Object.entries(this.state.balances)) {
+        insert.run(username, Number(balance.chainSettled) || 0, 0, 0, timestamp);
+      }
+      return;
+    }
+
+    const insert = database.prepare(
+      'INSERT OR IGNORE INTO chain_balances (username, chain_settled, pending, locked, updated_at) VALUES (?, ?, 0, 0, ?)'
+    );
+    const timestamp = new Date().toISOString();
+    for (const [username, balance] of Object.entries(this.state.balances)) {
+      insert.run(username, Number(balance.chainSettled) || 0, timestamp);
+    }
+    database.exec('UPDATE chain_balances SET pending = 0, locked = 0');
+    const persistedRows = database.prepare('SELECT username, chain_settled FROM chain_balances').all();
+    for (const row of persistedRows) {
+      this.state.balances[row.username] = {
+        chainSettled: normalizeNum(Number(row.chain_settled) || 0),
+        pending: 0,
+        locked: 0
+      };
+    }
+  }
+
+  reloadBalancesFromDatabase() {
+    if (!this.database) return;
+    const rows = this.database.prepare(
+      'SELECT username, chain_settled, pending, locked FROM chain_balances'
+    ).all();
+    for (const row of rows) {
+      this.state.balances[row.username] = {
+        chainSettled: normalizeNum(Number(row.chain_settled) || 0),
+        pending: normalizeNum(Number(row.pending) || 0),
+        locked: normalizeNum(Number(row.locked) || 0)
+      };
+    }
+  }
+
+  withDatabaseTransaction(callback) {
+    if (!this.database) throw new Error('Durable wallet transfers require the SQLite database');
+    const before = structuredClone(this.state);
+    this.database.exec('BEGIN IMMEDIATE');
+    this.inDatabaseTransaction = true;
+    try {
+      this.reloadBalancesFromDatabase();
+      const result = callback();
+      this.database.exec('COMMIT');
+      this.inDatabaseTransaction = false;
+      this.saveToFile();
+      for (const username of Object.keys(this.state.balances)) this.syncWallet(username);
+      return result;
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      this.state = before;
+      this.inDatabaseTransaction = false;
+      for (const username of Object.keys(this.state.balances)) this.syncWallet(username);
+      throw error;
+    }
+  }
 
   load() {
     try {
@@ -68,6 +148,31 @@ class ChainLedger {
   }
 
   save() {
+    try {
+      if (this.database) {
+        const put = this.database.prepare(
+          `INSERT INTO chain_balances (username, chain_settled, pending, locked, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(username) DO UPDATE SET
+             chain_settled = excluded.chain_settled,
+             pending = excluded.pending,
+             locked = excluded.locked,
+             updated_at = excluded.updated_at`
+        );
+        const timestamp = new Date().toISOString();
+        for (const [username, balance] of Object.entries(this.state.balances)) {
+          put.run(username, balance.chainSettled, balance.pending, balance.locked, timestamp);
+        }
+      }
+      if (this.inDatabaseTransaction) return;
+      this.saveToFile();
+    } catch (err) {
+      if (this.inDatabaseTransaction) throw err;
+      console.warn('[ledger] Could not save ledger:', err.message);
+    }
+  }
+
+  saveToFile() {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       fs.writeFileSync(this.file, JSON.stringify({
@@ -231,6 +336,22 @@ class ChainLedger {
       assetId,
       direction
     });
+    if (this.database && tx.username && tx.status === 'confirmed') {
+      const refTxid = String(txHash || jobId || tx.id).toLowerCase();
+      const reason = `chain_move:${tx.type}:${tx.username}`;
+      this.database.prepare(
+        `INSERT OR IGNORE INTO ledger_entries
+         (id, user_id, delta_atomic, reason, ref_txid, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(
+        tx.id,
+        tx.username,
+        numToAtomic(tx.amount),
+        reason,
+        refTxid,
+        tx.timestamp
+      );
+    }
     this.save();
     return tx;
   }

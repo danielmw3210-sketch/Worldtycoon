@@ -94,7 +94,8 @@ export class EconomyMethods {
     category,
     assetRef,
     plotId = null,
-    auctionId = null
+    auctionId = null,
+    atomicSwapId = null
   }) {
     const rawGross = Number(grossAmount);
     const rawSellerNet = Number(sellerAmount);
@@ -152,7 +153,8 @@ export class EconomyMethods {
           category,
           assetRef,
           plotId,
-          auctionId
+          auctionId,
+          atomicSwapId
         },
         meta: { name: `Marketplace sale: ${assetRef}` },
         steps
@@ -324,23 +326,34 @@ export class EconomyMethods {
     if (refundAmount > 0 && chainLedger.getBalance(TREASURY).available < refundAmount) {
       throw new Error('The previous on-chain escrow is not available for refund');
     }
-    const job = this._enqueueNumTransfer({
-      type: 'auction_bid',
-      from: clean,
-      to: TREASURY,
-      amount: transferAmount,
-      description: `Bid on auction #${auc.id}`,
-      snapshot: {
-        username: clean,
-        auctionId: auc.id,
-        bidAmount: Number(bidAmount),
-        previousBid,
-        previousBidder,
-        refundAmount
-      },
-      extraSteps: refundSteps
+    const job = this._runAtomicDbTransaction(() => {
+      const bidJob = this._enqueueNumTransfer({
+        type: 'auction_bid',
+        from: clean,
+        to: TREASURY,
+        amount: transferAmount,
+        description: `Bid on auction #${auc.id}`,
+        snapshot: {
+          username: clean,
+          auctionId: auc.id,
+          atomicSwapId: this._auctionSwapId(auc),
+          bidAmount: Number(bidAmount),
+          previousBid,
+          previousBidder,
+          refundAmount
+        },
+        extraSteps: refundSteps
+      });
+      if (refundAmount > 0) chainLedger.lock(TREASURY, refundAmount);
+      this._recordAtomicSwapJob(this._auctionSwapId(auc), bidJob, {
+        operation: 'bid',
+        buyer: clean,
+        amount: bidAmount,
+        payload: { category: auc.category, assetRef: auc.assetRef, seller: auc.seller, bidAmount: Number(bidAmount) },
+        confirmBuyer: false
+      });
+      return bidJob;
     });
-    if (refundAmount > 0) chainLedger.lock(TREASURY, refundAmount);
     auc.pendingBidJobId = job.id;
     this.scheduleSave();
     return { ...auc, pending: true, job: mintQueue.publicJob(job) };

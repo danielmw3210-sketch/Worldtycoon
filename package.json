@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test": "npm run test:desktop && npm run test:simulated-e2e",
     "steam:build": "npm run build && electron-builder --dir",
     "steam:build:win": "npm run build && electron-builder --win dir",
     "steam:build:linux": "npm run build && electron-builder --linux dir",

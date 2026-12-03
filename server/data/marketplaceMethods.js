@@ -18,7 +18,21 @@ export class MarketplaceMethods {
       }
       const deedId = deedAssetId(plotId);
       if (Number(await chainAdapter.getAssetBalance(deedId, seller)) < 1) throw new Error('The deed is not held by your on-chain account');
-      plot.marketListing = { priceNum: +price.toFixed(4), seller, listedAt: new Date().toISOString() };
+      const listing = {
+        priceNum: +price.toFixed(4),
+        seller,
+        listedAt: new Date().toISOString(),
+        atomicSwapId: `plot-listing:${plotId}`
+      };
+      this._createAtomicSwap({
+        swapId: listing.atomicSwapId,
+        swapType: 'plot_sale',
+        assetKey: `Land Plot:${plotId}`,
+        seller,
+        amount: listing.priceNum,
+        payload: { plotId }
+      });
+      plot.marketListing = listing;
       this.scheduleSave();
       return plot;
     }
@@ -38,10 +52,20 @@ export class MarketplaceMethods {
       const gross = Number(listing.priceNum);
       const taxAmount = +(gross * CONFIG.ECONOMY.SECONDARY_MARKET_TAX_RATE).toFixed(4);
       const sellerProceeds = +(gross - taxAmount).toFixed(4);
-      const job = this._enqueueMarketplaceSale({
-        type: 'plot_sale', from: buyer, to: seller, grossAmount: gross,
-        sellerAmount: sellerProceeds, taxAmount, category: 'Land Plot',
-        assetRef: plotId, plotId
+      const swapId = this._plotListingSwapId(plot);
+      const job = this._runAtomicDbTransaction(() => {
+        const saleJob = this._enqueueMarketplaceSale({
+          type: 'plot_sale', from: buyer, to: seller, grossAmount: gross,
+          sellerAmount: sellerProceeds, taxAmount, category: 'Land Plot',
+          assetRef: plotId, plotId, atomicSwapId: swapId
+        });
+        this._recordAtomicSwapJob(swapId, saleJob, {
+          operation: 'purchase',
+          buyer,
+          amount: gross,
+          payload: { category: 'Land Plot', assetRef: plotId, seller }
+        });
+        return saleJob;
       });
       plot.marketSaleJobId = job.id;
       this.scheduleSave();
@@ -74,6 +98,16 @@ export class MarketplaceMethods {
         buyoutPrice: buyout === null ? null : +buyout.toFixed(4),
         endsAt: new Date(Date.now() + hrs * 3600000).toISOString(), bidsCount: 0, status: 'active'
       };
+      auction.atomicSwapId = auction.id;
+      this._createAtomicSwap({
+        swapId: auction.atomicSwapId,
+        swapType: 'auction',
+        assetKey: `${cat}:${ref}`,
+        seller: clean,
+        amount: null,
+        expiresAt: auction.endsAt,
+        payload: { category: cat, assetRef: ref }
+      });
       this.auctions.unshift(auction);
       this.scheduleSave();
       return auction;
@@ -135,11 +169,20 @@ export class MarketplaceMethods {
       }
       const gross = Number(auction.buyoutPrice);
       const taxAmount = +(gross * CONFIG.ECONOMY.SECONDARY_MARKET_TAX_RATE).toFixed(4);
-      const job = this._enqueueMarketplaceSale({
-        type: 'auction_buyout', from: buyer, to: seller, grossAmount: gross,
-        sellerAmount: +(gross - taxAmount).toFixed(4), taxAmount,
-        category: auction.category, assetRef: auction.assetRef,
-        plotId: auction.plotId, auctionId: auction.id
+      const job = this._runAtomicDbTransaction(() => {
+        const saleJob = this._enqueueMarketplaceSale({
+          type: 'auction_buyout', from: buyer, to: seller, grossAmount: gross,
+          sellerAmount: +(gross - taxAmount).toFixed(4), taxAmount,
+          category: auction.category, assetRef: auction.assetRef,
+          plotId: auction.plotId, auctionId: auction.id, atomicSwapId: this._auctionSwapId(auction)
+        });
+        this._recordAtomicSwapJob(this._auctionSwapId(auction), saleJob, {
+          operation: 'buyout',
+          buyer,
+          amount: gross,
+          payload: { category: auction.category, assetRef: auction.assetRef, seller }
+        });
+        return saleJob;
       });
       auction.status = 'buyout_pending';
       auction.settlementJobId = job.id;
@@ -153,6 +196,7 @@ export class MarketplaceMethods {
         if (auction.status !== 'active' || !auction.endsAt || now < Date.parse(auction.endsAt)) continue;
         if (!auction.highestBidder || !(Number(auction.currentBid) > 0)) {
           auction.status = 'expired';
+          this._expireAtomicSwap(this._auctionSwapId(auction));
           continue;
         }
         const seller = String(auction.seller || '').replace(/^@/, '').toLowerCase();
@@ -166,11 +210,21 @@ export class MarketplaceMethods {
           compensate: { accountIndex: 0, kind: 'transfer', assetId: deedAssetId(auction.assetRef), assetType: DEED_ASSET_TYPE, from: buyer, to: seller, amountUnits: 1 }
         }] : [];
         try {
-          const job = this._enqueueNumTransfer({
-            type: 'auction_settlement', from: TREASURY, to: seller, amount: sellerAmount,
-            description: `Settle auction ${auction.id} to @${seller}`,
-            snapshot: { previousBidder: buyer, auctionId: auction.id, category: auction.category, assetRef: auction.assetRef, grossAmount: gross, taxAmount },
-            extraSteps
+          const swapId = this._auctionSwapId(auction);
+          const job = this._runAtomicDbTransaction(() => {
+            const settlementJob = this._enqueueNumTransfer({
+              type: 'auction_settlement', from: TREASURY, to: seller, amount: sellerAmount,
+              description: `Settle auction ${auction.id} to @${seller}`,
+              snapshot: { previousBidder: buyer, auctionId: auction.id, atomicSwapId: swapId, category: auction.category, assetRef: auction.assetRef, grossAmount: gross, taxAmount },
+              extraSteps
+            });
+            this._recordAtomicSwapJob(swapId, settlementJob, {
+              operation: 'settlement',
+              buyer,
+              amount: gross,
+              payload: { category: auction.category, assetRef: auction.assetRef, seller }
+            });
+            return settlementJob;
           });
           auction.status = 'settlement_pending';
           auction.settlementJobId = job.id;

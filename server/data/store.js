@@ -13,7 +13,9 @@ import { CONFIG } from '../config.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { chainAdapter } from '../numista/chainAdapter.js';
 import { chainLedger } from './chainLedger.js';
+import { ChainActivityStore, numToAtomic } from './chainActivityStore.js';
 import { userManager } from './users.js';
+import { ensureNativeCreditClaimsTable } from '../payment/nativeCreditIdempotency.js';
 import {
   NUM_ASSET_ID,
   DEED_SCHEMA,
@@ -46,9 +48,12 @@ class GameStore {
     if (DatabaseSync) {
       try {
         this.gameDb = new DatabaseSync(this.databasePath);
-        this.gameDb.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS game_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS battle_events (asset_id TEXT PRIMARY KEY, report_json TEXT NOT NULL, tx_hash TEXT NOT NULL, block_height INTEGER NOT NULL, created_at TEXT NOT NULL); INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, CURRENT_TIMESTAMP);');
+        this.gameDb.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS game_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updated_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS battle_events (asset_id TEXT PRIMARY KEY, report_json TEXT NOT NULL, tx_hash TEXT NOT NULL, block_height INTEGER NOT NULL, created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS wallet_transfer_reservations (job_id TEXT PRIMARY KEY, from_username TEXT NOT NULL, to_username TEXT NOT NULL, amount REAL NOT NULL, status TEXT NOT NULL CHECK (status IN (\'reserved\', \'completed\', \'rolled_back\')), created_at TEXT NOT NULL, updated_at TEXT NOT NULL); INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, CURRENT_TIMESTAMP);');
+        ensureNativeCreditClaimsTable(this.gameDb);
+        this.chainActivity = new ChainActivityStore(this.gameDb);
       } catch (err) { console.warn('[store] SQLite unavailable; using JSON persistence:', err.message); this.gameDb = null; }
     }
+    this.chainActivity ||= null;
     this.seasonStartedAt = null;
     this._saveTimer = null;
     this.pendingMining = new Map();
@@ -68,7 +73,10 @@ class GameStore {
     this.playerMarchTimeCreditMs = {};
     this.pendingArmyPayments = new Set();
     this.nativeDepositRetries = new Set();
+    this._recoveredTransferReservations = new Set();
     this._lastResourceSaveAt = 0;
+
+    if (this.gameDb) chainLedger.configure({ database: this.gameDb });
 
     // Default Auction House Listings
     this.auctions = [
@@ -166,7 +174,8 @@ class GameStore {
     this.loadState();
     this._recoverJobs();
 
-    setInterval(() => this.tickSimulation(), 15000);
+    const simulationTimer = setInterval(() => this.tickSimulation(), 15000);
+    if (simulationTimer.unref) simulationTimer.unref();
     const reconcileTimer = setInterval(() => {
       chainLedger.reconcile().catch(() => {});
     }, CONFIG.CHAIN.RECONCILE_MS);
@@ -552,10 +561,540 @@ class GameStore {
   /**
    * Re-apply journal outcomes that were written to disk before a restart.
    */
+  _recoverTransferReservations() {
+    if (!this.gameDb) return;
+
+    const jobs = [...mintQueue.jobs, ...mintQueue.history].filter(job => job.type === 'transfer');
+    const jobsById = new Map(jobs.map(job => [job.id, job]));
+    const getReservation = this.gameDb.prepare(
+      'SELECT job_id, from_username, to_username, amount, status FROM wallet_transfer_reservations WHERE job_id = ?'
+    );
+    const insertReservation = this.gameDb.prepare(
+      `INSERT INTO wallet_transfer_reservations
+       (job_id, from_username, to_username, amount, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'reserved', ?, ?)`
+    );
+    const timestamp = new Date().toISOString();
+
+    for (const job of jobs) {
+      let reservation = getReservation.get(job.id);
+      const needsRecovery = ['queued', 'confirming', 'reverting', 'confirmed', 'reverted', 'failed', 'revert_failed']
+        .includes(job.status) && (!job.gameApplied || ['queued', 'confirming', 'reverting'].includes(job.status));
+
+      if (!reservation && needsRecovery) {
+        this._runTransferTransaction(() => {
+          const amount = Number(job.snapshot?.amount) || 0;
+          const from = String(job.snapshot?.from || job.username || '').toLowerCase();
+          const to = String(job.snapshot?.to || '').toLowerCase();
+          if (job.snapshot?.durableTransferReservationVersion === 1) {
+            chainLedger.lock(from, amount);
+          } else {
+            chainLedger.restoreLock(from, amount);
+          }
+          insertReservation.run(job.id, from, to, amount, timestamp, timestamp);
+          mintQueue._saveNow();
+        });
+        this._recoveredTransferReservations.add(job.id);
+        reservation = getReservation.get(job.id);
+      } else if (reservation?.status === 'reserved' && !this._recoveredTransferReservations.has(job.id)) {
+        this._runTransferTransaction(() => {
+          chainLedger.restoreLock(reservation.from_username, Number(reservation.amount) || 0);
+        });
+        this._recoveredTransferReservations.add(job.id);
+      }
+
+      if (reservation?.status !== 'reserved') continue;
+      if (job.status === 'confirmed') {
+        job.gameApplied = false;
+        this._onJobConfirmed(job);
+      } else if (['reverted', 'failed', 'revert_failed'].includes(job.status)) {
+        job.gameApplied = false;
+        this._onJobReverted(job);
+      }
+    }
+
+    const orphaned = this.gameDb.prepare(
+      "SELECT job_id, from_username, amount FROM wallet_transfer_reservations WHERE status = 'reserved'"
+    ).all().filter(row => !jobsById.has(row.job_id));
+    for (const reservation of orphaned) {
+      this._runTransferTransaction(() => {
+        chainLedger.restoreLock(reservation.from_username, Number(reservation.amount) || 0);
+        chainLedger.unlock(reservation.from_username, Number(reservation.amount) || 0);
+        this.gameDb.prepare(
+          "UPDATE wallet_transfer_reservations SET status = 'rolled_back', updated_at = ? WHERE job_id = ? AND status = 'reserved'"
+        ).run(new Date().toISOString(), reservation.job_id);
+      });
+    }
+  }
+
+  _runTransferTransaction(callback) {
+    if (!this.gameDb) throw new Error('Durable wallet transfers require the SQLite database');
+    return this._runAtomicDbTransaction(callback);
+  }
+
+  _runAtomicDbTransaction(callback) {
+    if (!this.gameDb) return callback();
+    if (chainLedger.inDatabaseTransaction) return callback();
+    const queuedJobIds = new Set(mintQueue.jobs.map(job => job.id));
+    const pendingRegistrations = new Set(this.pendingUsernameRegistrations);
+    try {
+      return chainLedger.withDatabaseTransaction(callback);
+    } catch (error) {
+      mintQueue.jobs = mintQueue.jobs.filter(job => queuedJobIds.has(job.id));
+      this.pendingUsernameRegistrations.clear();
+      for (const username of pendingRegistrations) this.pendingUsernameRegistrations.add(username);
+      mintQueue._saveNow();
+      throw error;
+    }
+  }
+
+  _createAtomicSwap({
+    swapId,
+    swapType,
+    assetKey,
+    seller,
+    buyer = null,
+    amount = null,
+    expiresAt = null,
+    payload = {}
+  }) {
+    if (!this.chainActivity) return null;
+    return this._runAtomicDbTransaction(() => this.chainActivity.createAtomicSwap({
+      swapId,
+      nonce: randomUUID(),
+      swapType,
+      assetKey,
+      seller,
+      buyer,
+      amountAtomic: amount == null ? null : numToAtomic(amount),
+      expiresAt,
+      payload
+    }));
+  }
+
+  _ensureAtomicSwap(options) {
+    if (!this.chainActivity) return null;
+    const existing = this.chainActivity.getAtomicSwap(options.swapId);
+    return existing || this._createAtomicSwap(options);
+  }
+
+  _recordAtomicSwapJob(swapId, job, { operation, buyer, amount, payload, confirmBuyer = true }) {
+    if (!this.chainActivity) return null;
+    return this.chainActivity.updateLockedAtomicSwap(swapId, {
+      nonce: randomUUID(),
+      operation,
+      buyer,
+      amountAtomic: numToAtomic(amount),
+      jobId: job.id,
+      payload,
+      confirmBuyer
+    });
+  }
+
+  _completeAtomicSwap(swapId) {
+    if (!this.chainActivity) return;
+    const swap = this.chainActivity.getAtomicSwap(swapId);
+    if (!swap || swap.state === 'completed') return;
+    if (swap.state !== 'locked') throw new Error(`Atomic swap ${swapId} cannot complete from ${swap.state}`);
+    this.chainActivity.transitionAtomicSwap(swapId, 'locked', 'completed');
+  }
+
+  _expireAtomicSwap(swapId) {
+    if (!this.chainActivity) return;
+    const swap = this.chainActivity.getAtomicSwap(swapId);
+    if (!swap || ['completed', 'expired', 'refunded'].includes(swap.state)) return;
+    this.chainActivity.transitionAtomicSwap(swapId, swap.state, 'expired');
+  }
+
+  _refundAndReopenAtomicSwap(swapId, {
+    buyer = undefined,
+    amountAtomic = undefined
+  } = {}) {
+    if (!this.chainActivity) return null;
+    return this._runAtomicDbTransaction(() => {
+      const swap = this.chainActivity.getAtomicSwap(swapId);
+      if (!swap || swap.state !== 'locked') return null;
+      this.chainActivity.transitionAtomicSwap(swapId, 'locked', 'refunded');
+      return this.chainActivity.createAtomicSwap({
+        swapId: `${swapId}:retry:${randomUUID()}`,
+        nonce: randomUUID(),
+        swapType: swap.swap_type,
+        assetKey: swap.asset_key,
+        seller: swap.seller,
+        buyer: buyer === undefined ? swap.buyer : buyer,
+        amountAtomic: amountAtomic === undefined ? swap.amount_atomic : amountAtomic,
+        expiresAt: swap.expires_at,
+        payload: swap.payload
+      });
+    });
+  }
+
+  _auctionSwapId(auction) {
+    return auction?.atomicSwapId || auction?.id;
+  }
+
+  _plotListingSwapId(plot) {
+    return plot?.marketListing?.atomicSwapId || `plot-listing:${plot?.id}`;
+  }
+
+  _recoverAtomicSwapGameState(job) {
+    const snapshot = job.snapshot || {};
+    if (job.type === 'auction_bid') {
+      const auction = this.auctions.find(item => item.id === snapshot.auctionId);
+      if (auction && Number(auction.currentBid) < Number(snapshot.bidAmount)) {
+        auction.currentBid = Number(snapshot.bidAmount) || auction.currentBid;
+        auction.highestBidder = snapshot.username;
+        auction.bidsCount += 1;
+      }
+      if (auction) {
+        auction.pendingBidJobId = null;
+        auction.escrowOnChain = true;
+      }
+    } else if (job.type === 'auction_settlement' || job.type === 'auction_buyout') {
+      const auction = this.auctions.find(item => item.id === snapshot.auctionId);
+      if (auction && auction.status !== 'settled') {
+        const buyer = job.type === 'auction_settlement' ? snapshot.previousBidder : snapshot.from;
+        this._transferAuctionAsset(auction, buyer);
+      }
+    } else if (job.type === 'plot_sale') {
+      const plot = this.getPlotById(snapshot.plotId);
+      if (plot && String(plot.owner || '').replace(/^@/, '').toLowerCase() ===
+        String(snapshot.to || '').replace(/^@/, '').toLowerCase()) {
+        const buyer = String(snapshot.from || '').toLowerCase();
+        plot.owner = buyer;
+        if (plot.isCastle) {
+          plot.castleOwner = buyer;
+          plot.controller = buyer;
+        }
+        plot.marketListing = null;
+        plot.marketSaleJobId = null;
+      }
+    }
+    this.scheduleSave();
+  }
+
+  _recoverAtomicSwapRollbackState(job) {
+    const snapshot = job.snapshot || {};
+    if (job.type === 'auction_bid') {
+      const auction = this.auctions.find(item => item.id === snapshot.auctionId);
+      if (auction) auction.pendingBidJobId = null;
+    } else if (job.type === 'auction_settlement' || job.type === 'auction_buyout') {
+      const auction = this.auctions.find(item => item.id === snapshot.auctionId);
+      if (auction) {
+        auction.status = 'active';
+        auction.settlementJobId = null;
+      }
+    } else if (job.type === 'plot_sale') {
+      const plot = this.getPlotById(snapshot.plotId);
+      if (plot?.marketSaleJobId === job.id) plot.marketSaleJobId = null;
+    }
+    this.scheduleSave();
+  }
+
+  _runAtomicSwapCallback(job, phase, callback) {
+    if (!this.chainActivity) return callback();
+    const active = this._atomicSwapCallbacks || (this._atomicSwapCallbacks = new Set());
+    if (active.has(job.id)) return callback();
+
+    const snapshot = job.snapshot || {};
+    const swapId = job.type === 'plot_sale'
+      ? snapshot.atomicSwapId || `plot-listing:${snapshot.plotId}`
+      : snapshot.atomicSwapId || snapshot.auctionId;
+    if (this.chainActivity.hasAtomicSwapSettlement(job.id, phase)) {
+      if (phase === 'confirmed') this._recoverAtomicSwapGameState(job);
+      else this._recoverAtomicSwapRollbackState(job);
+      job.gameApplied = true;
+      mintQueue._saveSoon();
+      return;
+    }
+
+    const auctionIndex = this.auctions.findIndex(item => item.id === snapshot.auctionId);
+    const plotIndex = this.plots.findIndex(item => item.id === snapshot.plotId);
+    const auctionBefore = auctionIndex >= 0 ? structuredClone(this.auctions[auctionIndex]) : null;
+    const plotBefore = plotIndex >= 0 ? structuredClone(this.plots[plotIndex]) : null;
+    active.add(job.id);
+    try {
+      return this._runAtomicDbTransaction(() => {
+        if (this.chainActivity.hasAtomicSwapSettlement(job.id, phase)) {
+          if (phase === 'confirmed') this._recoverAtomicSwapGameState(job);
+          else this._recoverAtomicSwapRollbackState(job);
+          job.gameApplied = true;
+          return;
+        }
+        const result = callback();
+        if (phase === 'confirmed') {
+          if (['plot_sale', 'auction_buyout', 'auction_settlement'].includes(job.type)) {
+            this._completeAtomicSwap(swapId);
+          }
+        }
+        this.chainActivity.recordAtomicSwapSettlement({ jobId: job.id, phase, swapId });
+        return result;
+      });
+    } catch (error) {
+      if (auctionBefore) this.auctions[auctionIndex] = auctionBefore;
+      if (plotBefore) this.plots[plotIndex] = plotBefore;
+      if (phase === 'confirmed') job.gameApplied = false;
+      throw error;
+    } finally {
+      active.delete(job.id);
+    }
+  }
+
+  recoverAtomicSwaps() {
+    if (!this.chainActivity) return;
+    for (const auction of this.auctions || []) {
+      if (!auction?.id || auction.status && !['active', 'buyout_pending', 'settlement_pending'].includes(auction.status)) continue;
+      if (!auction.assetRef || !['Land Plot', 'Pre-1920 Coin', 'Peerage Title'].includes(auction.category)) continue;
+      const assetKey = `${auction.category}:${auction.assetRef}`;
+      const activeSwap = this.chainActivity.getActiveAtomicSwapByAsset(assetKey);
+      auction.atomicSwapId = activeSwap?.swap_id || auction.atomicSwapId || auction.id;
+      this._ensureAtomicSwap({
+        swapId: auction.atomicSwapId,
+        swapType: 'auction',
+        assetKey,
+        seller: auction.seller,
+        buyer: auction.highestBidder || null,
+        amount: auction.highestBidder ? auction.currentBid : null,
+        expiresAt: auction.endsAt,
+        payload: { category: auction.category, assetRef: auction.assetRef }
+      });
+    }
+    for (const plot of this.plots || []) {
+      const listing = plot.marketListing;
+      if (!listing || !plot.id) continue;
+      const assetKey = `Land Plot:${plot.id}`;
+      const activeSwap = this.chainActivity.getActiveAtomicSwapByAsset(assetKey);
+      listing.atomicSwapId = activeSwap?.swap_id || listing.atomicSwapId || `plot-listing:${plot.id}`;
+      this._ensureAtomicSwap({
+        swapId: listing.atomicSwapId,
+        swapType: 'plot_sale',
+        assetKey,
+        seller: listing.seller,
+        amount: listing.priceNum,
+        payload: { plotId: plot.id }
+      });
+    }
+
+    const persistedSwaps = this.gameDb.prepare(
+      'SELECT swap_id, swap_type, buyer, amount_atomic, state, job_id FROM atomic_swaps WHERE job_id IS NOT NULL'
+    ).all();
+    for (const swap of persistedSwaps) {
+      const job = mintQueue.getJob(swap.job_id);
+      if (!job) continue;
+      const auction = this.auctions.find(item =>
+        item.id === swap.swap_id || item.atomicSwapId === swap.swap_id
+      );
+      const plot = swap.swap_type === 'plot_sale'
+        ? this.plots.find(item => item.marketListing?.atomicSwapId === swap.swap_id) ||
+          this.getPlotById(String(swap.swap_id).replace(/^plot-listing:/, ''))
+        : null;
+      if (swap.state === 'completed' && job.status === 'confirmed') {
+        this._recoverAtomicSwapGameState(job);
+        continue;
+      }
+      if (job.type === 'auction_bid' && auction) {
+        if (['failed', 'reverted', 'revert_failed'].includes(job.status)) {
+          this.chainActivity.clearAtomicSwapJob(swap.swap_id, job.id);
+        } else {
+          if (swap.buyer) auction.highestBidder = swap.buyer;
+          if (swap.amount_atomic) auction.currentBid = Number(BigInt(swap.amount_atomic)) / 1e12;
+        }
+        if (!['confirmed', 'failed', 'reverted', 'revert_failed'].includes(job.status)) {
+          auction.pendingBidJobId = job.id;
+        }
+      } else if (job.type === 'auction_settlement' && auction) {
+        if (['failed', 'reverted', 'revert_failed'].includes(job.status)) {
+          this.chainActivity.clearAtomicSwapJob(swap.swap_id, job.id);
+          auction.status = 'active';
+          auction.settlementJobId = null;
+        } else {
+          auction.settlementJobId = job.id;
+          auction.status = 'settlement_pending';
+        }
+      } else if (job.type === 'auction_buyout' && auction) {
+        if (['failed', 'reverted', 'revert_failed'].includes(job.status)) {
+          this.chainActivity.clearAtomicSwapJob(swap.swap_id, job.id);
+          auction.status = 'active';
+          auction.settlementJobId = null;
+        } else {
+          auction.settlementJobId = job.id;
+          auction.status = 'buyout_pending';
+        }
+      } else if (job.type === 'plot_sale' && plot) {
+        if (['failed', 'reverted', 'revert_failed'].includes(job.status)) {
+          this.chainActivity.clearAtomicSwapJob(swap.swap_id, job.id);
+          plot.marketSaleJobId = null;
+        } else {
+          plot.marketSaleJobId = job.id;
+        }
+      }
+    }
+
+    const now = Date.now();
+    const active = this.gameDb.prepare(
+      "SELECT swap_id, swap_type, buyer, expires_at FROM atomic_swaps WHERE state IN ('pending', 'locked')"
+    ).all();
+    for (const swap of active) {
+      if (swap.buyer || !swap.expires_at || Date.parse(swap.expires_at) > now) continue;
+      this._expireAtomicSwap(swap.swap_id);
+      if (swap.swap_type === 'auction') {
+        const auction = this.auctions.find(item =>
+          item.id === swap.swap_id || item.atomicSwapId === swap.swap_id
+        );
+        if (auction && !auction.highestBidder) auction.status = 'expired';
+      }
+    }
+    this.sweepExpiredAuctions();
+  }
+
+  _settleTransferReservation(job, confirmed) {
+    const settled = this._runTransferTransaction(() => {
+      const reservation = this.gameDb.prepare(
+        'SELECT from_username, to_username, amount, status FROM wallet_transfer_reservations WHERE job_id = ?'
+      ).get(job.id);
+      if (!reservation || reservation.status !== 'reserved') return false;
+
+      const from = reservation.from_username;
+      const to = reservation.to_username;
+      const amount = Number(reservation.amount) || 0;
+      const timestamp = new Date().toISOString();
+
+      if (confirmed) {
+        this._recordRegistrations(job);
+        const step = job.steps.find(item => item.key === 'transfer');
+        const reference = step?.txHash || job.id;
+        const debitReason = `in_game_transfer_debit:${from}`;
+        const creditReason = `in_game_transfer_credit:${to}`;
+        const debitExists = this.chainActivity?.hasLedgerEntry(debitReason, reference) || false;
+        const creditExists = this.chainActivity?.hasLedgerEntry(creditReason, reference) || false;
+        if (debitExists !== creditExists) {
+          throw new Error(`Transfer ${job.id} has an incomplete durable ledger entry`);
+        }
+        if (!debitExists && this.chainActivity) {
+          this.chainActivity.insertLedgerEntry({
+            userId: from,
+            deltaAtomic: `-${numToAtomic(amount)}`,
+            reason: debitReason,
+            refTxid: reference
+          });
+          this.chainActivity.insertLedgerEntry({
+            userId: to,
+            deltaAtomic: numToAtomic(amount),
+            reason: creditReason,
+            refTxid: reference
+          });
+        }
+        if (!debitExists) {
+          const spent = chainLedger.settleSpend(from, amount);
+          if (Math.abs(spent - amount) > 0.000001) {
+            throw new Error(`Transfer ${job.id} reservation is incomplete`);
+          }
+          chainLedger.receiveChain(to, amount);
+          chainLedger.recordChainMove({
+            username: from,
+            amount: -amount,
+            description: `Sent to @${to}`,
+            txHash: step?.txHash,
+            height: step?.confirmedHeight,
+            jobId: job.id
+          });
+          chainLedger.recordChainMove({
+            username: to,
+            amount,
+            description: `Received from @${from}`,
+            txHash: step?.txHash,
+            height: step?.confirmedHeight,
+            jobId: job.id
+          });
+        } else {
+          chainLedger.unlock(from, amount);
+        }
+      } else {
+        const unlocked = chainLedger.unlock(from, amount);
+        if (Math.abs(unlocked - amount) > 0.000001) {
+          throw new Error(`Transfer ${job.id} reservation could not be fully released`);
+        }
+        chainLedger.recordChainMove({
+          username: from,
+          amount: 0,
+          description: `Transfer to @${to} reverted`,
+          status: 'reverted',
+          jobId: job.id
+        });
+      }
+
+      this.gameDb.prepare(
+        'UPDATE wallet_transfer_reservations SET status = ?, updated_at = ? WHERE job_id = ? AND status = ?'
+      ).run(confirmed ? 'completed' : 'rolled_back', timestamp, job.id, 'reserved');
+      return true;
+    });
+    if (settled) {
+      job.gameApplied = true;
+      mintQueue._saveNow();
+      this.scheduleSave();
+    }
+    return settled;
+  }
+
+  _settleDepositJob(job) {
+    if (this.seasonStartedAt && Date.parse(job.createdAt || 0) < Date.parse(this.seasonStartedAt)) {
+      job.gameApplied = true;
+      mintQueue._saveSoon();
+      return;
+    }
+
+    const username = String(job.username || '').toLowerCase();
+    const amount = Number(job.snapshot?.amount) || 0;
+    const snapshot = job.snapshot || {};
+    const mintStep = job.steps.find(step => step.key === 'mint');
+    const reference = snapshot.nativeTxHash || snapshot.depositTxHash || job.id;
+    const reason = `native_deposit:${username}`;
+    const txids = [
+      ...(Array.isArray(snapshot.depositTxHashes) ? snapshot.depositTxHashes : []),
+      snapshot.depositTxHash,
+      snapshot.nativeTxHash
+    ];
+
+    const apply = () => {
+      const alreadyCredited = this.chainActivity?.hasLedgerEntry(reason, reference) || false;
+      if (!alreadyCredited && this.chainActivity) {
+        this.chainActivity.insertLedgerEntry({
+          userId: username,
+          deltaAtomic: numToAtomic(amount),
+          reason,
+          refTxid: reference
+        });
+      }
+      if (!alreadyCredited) {
+        chainLedger.dropPending(username, amount);
+        chainLedger.receiveChain(username, amount);
+        chainLedger.recordChainMove({
+          username,
+          amount,
+          description: `Native NUM deposit settled (${snapshot.depositTxHash?.slice(0, 10) || 'chain'}...)`,
+          txHash: mintStep?.txHash || snapshot.depositTxHash,
+          height: mintStep?.confirmedHeight,
+          jobId: job.id,
+          assetId: job.assetId
+        });
+      }
+      this.chainActivity?.markTransactionsCredited(txids, username);
+    };
+
+    if (this.gameDb) chainLedger.withDatabaseTransaction(apply);
+    else apply();
+    job.gameApplied = true;
+    this._recordRegistrations(job);
+    mintQueue._saveNow();
+    this.scheduleSave();
+  }
+
   _recoverJobs() {
+    this._recoverTransferReservations();
     const all = [...mintQueue.jobs, ...mintQueue.history];
     let recovered = 0;
     for (const job of all) {
+      if (job.type === 'transfer') continue;
       if (['guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type) &&
           !['confirmed', 'reverted', 'failed', 'revert_failed'].includes(job.status) && !job.gameApplied) {
         chainLedger.restoreLock(job.snapshot?.from || job.username, Number(job.snapshot?.amount) || 0);
@@ -770,27 +1309,37 @@ class GameStore {
     if (from === to) throw new Error('You cannot transfer to yourself');
     if (!userManager.getUser(to)) throw new Error(`@${to} is not a registered player`);
     if (!(value > 0)) throw new Error('Enter a valid transfer amount');
-    if (chainLedger.getBalance(from).available < value) {
-      throw new Error('Insufficient balance');
-    }
+    return this._runTransferTransaction(() => {
+      if (chainLedger.getBalance(from).available < value) {
+        throw new Error('Insufficient balance');
+      }
 
-    const job = this._enqueueNumTransfer({
-      type: 'transfer',
-      from,
-      to,
-      amount: value,
-      description: `Transfer ${value} NUM to @${to}`,
-      snapshot: { amount: value, to, from },
-      meta: { name: `@${from} â†’ @${to}` }
+      const job = this._enqueueNumTransfer({
+        type: 'transfer',
+        from,
+        to,
+        amount: value,
+        description: `Transfer ${value} NUM to @${to}`,
+        snapshot: { amount: value, to, from, durableTransferReservationVersion: 1 },
+        meta: { name: `@${from} â†’ @${to}` }
+      });
+      const timestamp = new Date().toISOString();
+      this.gameDb.prepare(
+        `INSERT INTO wallet_transfer_reservations
+         (job_id, from_username, to_username, amount, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'reserved', ?, ?)`
+      ).run(job.id, from, to, value, timestamp, timestamp);
+      this._recoveredTransferReservations.add(job.id);
+      mintQueue._saveNow();
+
+      return {
+        pending: true,
+        amount: value,
+        to,
+        job: mintQueue.publicJob(job),
+        walletBalance: chainLedger.getBalance(from).available
+      };
     });
-
-    return {
-      pending: true,
-      amount: value,
-      to,
-      job: mintQueue.publicJob(job),
-      walletBalance: chainLedger.getBalance(from).available
-    };
   }
 
   creditExternal() {
@@ -802,6 +1351,12 @@ class GameStore {
   /* ------------------------------------------------------------------ */
 
   _onJobConfirmed(job) {
+    if (['auction_bid', 'auction_settlement', 'auction_buyout', 'plot_sale'].includes(job.type) &&
+        !this._atomicSwapCallbacks?.has(job.id)) {
+      return this._runAtomicSwapCallback(job, 'confirmed', () => this._onJobConfirmed(job));
+    }
+    if (job.type === 'transfer') return this._settleTransferReservation(job, true);
+    if (job.type === 'deposit' && !job.gameApplied) return this._settleDepositJob(job);
     if (job.gameApplied && job.type !== 'battle_settlement') return;
     if (job.type === 'battle_settlement' && this.battleLog.some(b => b.battleId === job.snapshot?.report?.battleId)) return;
     if (this.seasonStartedAt && Date.parse(job.createdAt || 0) < Date.parse(this.seasonStartedAt)) {
@@ -1178,32 +1733,6 @@ class GameStore {
         return;
       }
 
-      if (job.type === 'transfer') {
-        const amount = Number(job.snapshot?.amount) || 0;
-        const to = job.snapshot?.to;
-        chainLedger.settleSpend(username, amount);
-        if (to) chainLedger.receiveChain(to, amount);
-        const step = job.steps.find(s => s.key === 'transfer');
-        chainLedger.recordChainMove({
-          username,
-          amount: -amount,
-          description: `Sent to @${to}`,
-          txHash: step?.txHash,
-          height: step?.confirmedHeight,
-          jobId: job.id
-        });
-        chainLedger.recordChainMove({
-          username: to,
-          amount,
-          description: `Received from @${username}`,
-          txHash: step?.txHash,
-          height: step?.confirmedHeight,
-          jobId: job.id
-        });
-        this.scheduleSave();
-        return;
-      }
-
       if (['bank_deposit', 'bank_withdraw', 'auction_bid', 'auction_settlement', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'soldier_recruit', 'title_purchase', 'onramp_purchase', 'guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type)) {
         const amount = Number(job.snapshot?.amount) || 0;
         const from = job.snapshot?.from;
@@ -1298,6 +1827,13 @@ class GameStore {
             auc.bidsCount += 1;
             auc.pendingBidJobId = null;
             auc.escrowOnChain = true;
+          }
+          if (this.chainActivity?.getAtomicSwap(job.snapshot?.auctionId)?.state === 'locked') {
+            this.chainActivity.confirmAtomicSwapBid(job.snapshot.auctionId, {
+              buyer: job.snapshot.username,
+              amountAtomic: numToAtomic(job.snapshot.bidAmount),
+              jobId: job.id
+            });
           }
         } else if (job.type === 'auction_settlement') {
           const auc = this.auctions.find(item => item.id === job.snapshot?.auctionId);
@@ -1431,6 +1967,11 @@ class GameStore {
   }
 
   _onJobReverted(job) {
+    if (['auction_bid', 'auction_settlement', 'auction_buyout', 'plot_sale'].includes(job.type) &&
+        !this._atomicSwapCallbacks?.has(job.id)) {
+      return this._runAtomicSwapCallback(job, 'reverted', () => this._onJobReverted(job));
+    }
+    if (job.type === 'transfer') return this._settleTransferReservation(job, false);
     if (!job.gameApplied && this.seasonStartedAt && Date.parse(job.createdAt || 0) < Date.parse(this.seasonStartedAt)) {
       job.gameApplied = true;
       mintQueue._saveSoon();
@@ -1682,9 +2223,24 @@ class GameStore {
         if (auction) {
           auction.status = 'active';
           auction.settlementJobId = null;
+          const reopened = this._refundAndReopenAtomicSwap(
+            snapshot.atomicSwapId || this._auctionSwapId(auction),
+            { buyer: null, amountAtomic: null }
+          );
+          if (reopened) auction.atomicSwapId = reopened.swap_id;
         } else {
           const plot = this.getPlotById(snapshot.plotId);
           if (plot?.marketSaleJobId === job.id) plot.marketSaleJobId = null;
+          const reopened = this._refundAndReopenAtomicSwap(
+            snapshot.atomicSwapId || this._plotListingSwapId(plot),
+            {
+              buyer: null,
+              amountAtomic: plot?.marketListing?.priceNum == null
+                ? null
+                : numToAtomic(plot.marketListing.priceNum)
+            }
+          );
+          if (reopened && plot?.marketListing) plot.marketListing.atomicSwapId = reopened.swap_id;
         }
         this.scheduleSave();
         return;
@@ -1697,6 +2253,14 @@ class GameStore {
           auction.status = 'active';
           auction.settlementJobId = null;
           auction.settlementError = job.failure || 'Settlement failed';
+          const reopened = this._refundAndReopenAtomicSwap(
+            job.snapshot.atomicSwapId || this._auctionSwapId(auction),
+            {
+              buyer: auction.highestBidder || null,
+              amountAtomic: numToAtomic(Number(auction.currentBid) || 0)
+            }
+          );
+          if (reopened) auction.atomicSwapId = reopened.swap_id;
         }
         this.scheduleSave();
         return;
@@ -1731,19 +2295,6 @@ class GameStore {
         const current = this.pendingMining.get(recipient) || { amount: 0, shares: 0 };
         current.amount = round(current.amount + amount);
         this.pendingMining.set(recipient, current);
-        return;
-      }
-
-      if (job.type === 'transfer') {
-        const amount = Number(job.snapshot?.amount) || 0;
-        chainLedger.unlock(username, amount);
-        chainLedger.recordChainMove({
-          username,
-          amount: 0,
-          description: `Transfer to @${job.snapshot?.to} reverted`,
-          status: 'reverted',
-          jobId: job.id
-        });
         return;
       }
 
@@ -1790,6 +2341,9 @@ class GameStore {
       if (job.type === 'auction_bid') {
         chainLedger.unlock(job.snapshot?.from, Number(job.snapshot?.amount) || 0);
         if (Number(job.snapshot?.refundAmount) > 0) chainLedger.unlock(TREASURY, Number(job.snapshot.refundAmount));
+        if (this.chainActivity?.getAtomicSwap(job.snapshot?.auctionId)?.state === 'locked') {
+          this.chainActivity.clearAtomicSwapJob(job.snapshot.auctionId, job.id);
+        }
         const auc = this.auctions.find(item => item.id === job.snapshot?.auctionId);
         if (auc) auc.pendingBidJobId = null;
         this.scheduleSave();

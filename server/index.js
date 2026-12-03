@@ -12,8 +12,14 @@ import { stripeOnramp } from './payment/stripeOnramp.js';
 import { chainAdapter } from './numista/chainAdapter.js';
 import { mintQueue } from './numista/mintQueue.js';
 import { chainLedger } from './data/chainLedger.js';
+import { ChainActivityScanner } from './numista/chainActivityScanner.js';
 import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE, toUnits } from './data/deedRegistry.js';
 import { installAsyncRouteErrorHandling } from './asyncRouteErrors.js';
+import { tryAcquireNativeCreditLock } from './payment/nativeCreditLock.js';
+import {
+  claimNativeCreditTransactions,
+  releaseNativeCreditTransactions
+} from './payment/nativeCreditIdempotency.js';
 
 import { registerAuthRoutes } from './routes/authRoutes.js';
 import { registerAccountPlotRoutes } from './routes/accountPlotRoutes.js';
@@ -28,6 +34,7 @@ import { registerOnrampRoutes } from './routes/onrampRoutes.js';
 import { registerDevRoutes } from './routes/devRoutes.js';
 import { registerNetworkRoutes } from './routes/networkRoutes.js';
 import { registerDiplomacyRoutes } from './routes/diplomacyRoutes.js';
+import { scanAndCreditNativeDeposits } from './routes/walletRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -233,7 +240,7 @@ registerDiplomacyRoutes(app, { requireSessionUser });
 registerChainAssetRoutes(app, { requireSessionUser });
 registerEconomyRoutes(app, { requireSessionUser, toPublicPlot, walletView });
 registerMiningRoutes(app, { getOrCreateReceiveAddress, requireUser });
-registerExplorerRoutes(app);
+registerExplorerRoutes(app, { chainActivity: gameStore.chainActivity });
 registerOnrampRoutes(app, { requireSessionUser });
 registerDevRoutes(app, { requireAdmin });
 registerNetworkRoutes(app, { requireAdmin });
@@ -285,6 +292,18 @@ async function boot() {
   chainLedger.configure({ adapter: chainAdapter });
   await chainLedger.bootstrap();
   mintQueue.start();
+  gameStore.recoverAtomicSwaps();
+  if (gameStore.chainActivity && capabilities.mode === 'live') {
+    new ChainActivityScanner({
+      activityStore: gameStore.chainActivity,
+      rpc: numistaRpc,
+      userManager,
+      onConfirmedDeposit: scanAndCreditNativeDeposits,
+      confirmationCount: CONFIG.CHAIN.CONFIRMATIONS
+    }).start();
+  } else if (!gameStore.chainActivity) {
+    console.warn('[chain-activity] SQLite is unavailable; block and transfer scanning is disabled');
+  }
 
   // The game store owns the job handlers: it restores plot/deed state and
   // settles the chain ledger. Wrap them so user records are persisted too,
@@ -366,75 +385,112 @@ async function boot() {
       const vaultAddress = vault?.address || null;
 
       for (const acct of subAccts) {
-        const outRes = await numistaRpc._walletRpc('get_transfers', {
-          out: true,
-          pending: true,
-          pool: true,
-          account_index: acct.account_index
-        }).catch(() => null);
-        const txs = [
-          ...(outRes?.out || []),
-          ...(outRes?.pending || []),
-          ...(outRes?.pool || [])
-        ].filter(t => !t.locked && Number(t.confirmations || 0) >= 1);
-
         const atIdx = String(acct.label || '').indexOf('@');
         const hashIdx = String(acct.label || '').lastIndexOf('#');
-        const uname = atIdx !== -1 ? acct.label.slice(atIdx + 1, hashIdx !== -1 ? hashIdx : undefined).trim().toLowerCase() : `unknown_${acct.account_index}`;
+        const uname = atIdx !== -1
+          ? acct.label.slice(atIdx + 1, hashIdx !== -1 ? hashIdx : undefined).trim().toLowerCase() || `unknown_${acct.account_index}`
+          : `unknown_${acct.account_index}`;
+        const release = tryAcquireNativeCreditLock(uname);
+        if (!release) continue;
 
-        let expectedTotal = 0;
-        for (const tx of txs) {
-          if (vaultAddress && Array.isArray(tx.destinations) && tx.destinations.length &&
-            !tx.destinations.some(destination => destination.address === vaultAddress)) continue;
-          const net = +((Number(tx.amount || 0) / 1e12) - fee).toFixed(4);
-          if (net >= 0.1) expectedTotal = +(expectedTotal + net).toFixed(4);
-        }
-
-        const onChainUnits = await chainAdapter.getAssetBalance(NUM_ASSET_ID, uname).catch(() => 0);
-        const onChainNum = +(Number(onChainUnits || 0) / Number(CONFIG.CHAIN.UNITS_PER_NUM || 1000)).toFixed(4);
-        const delta = +(expectedTotal - onChainNum).toFixed(4);
-        const acc = chainLedger.ensure(uname);
-        acc.chainSettled = onChainNum;
-
-        if (delta <= 0.0001) {
-          if (acc.pending > 0) {
-            acc.pending = 0;
-            chainLedger.syncWallet(uname);
-          }
-          continue;
-        }
-
-        const activeCredit = mintQueue.jobs.some(job =>
-          job.username === uname && ['deposit', 'currency_mint'].includes(job.type)
-        );
-        const alreadyQueued = activeCredit || mintQueue.history.some(job =>
-          job.type === 'currency_mint' &&
-          job.username === uname &&
-          Number(job.snapshot?.targetTotal || 0) >= expectedTotal
-        );
-        if (delta < 0.1 || alreadyQueued) continue;
-
-        const steps = [];
-        const reg = await chainAdapter.getUsernameKey(uname).catch(() => null);
-        if (!reg) {
-          steps.push({
-            key: 'register_user',
-            label: `Register @${uname}`,
-            operation: { kind: 'register_username', accountIndex: 0, username: uname, key: CONFIG.CHAIN.ISSUER_PUBLIC_KEY }
-          });
-        }
-        steps.push({
-          key: 'mint',
-          label: `Mint ${delta} in-game NUM to @${uname}`,
-          operation: { kind: 'mint', accountIndex: 0, assetId: NUM_ASSET_ID, assetType: CURRENCY_ASSET_TYPE, recipient: uname, amountUnits: toUnits(delta) }
-        });
-
-        chainLedger.addPending(uname, delta);
         try {
-          mintQueue.enqueue({ type: 'currency_mint', username: uname, snapshot: { amount: delta, targetTotal: expectedTotal }, steps });
-        } catch (err) {
-          chainLedger.dropPending(uname, delta);
-          throw err;
+          const outRes = await numistaRpc._walletRpc('get_transfers', {
+            out: true,
+            pending: true,
+            pool: true,
+            account_index: acct.account_index
+          }).catch(() => null);
+          const txs = [
+            ...(outRes?.out || []),
+            ...(outRes?.pending || []),
+            ...(outRes?.pool || [])
+          ].filter(t => !t.locked && Number(t.confirmations || 0) >= 1);
+
+          const eligibleTransfers = [];
+          for (const tx of txs) {
+            if (vaultAddress && Array.isArray(tx.destinations) && tx.destinations.length &&
+              !tx.destinations.some(destination => destination.address === vaultAddress)) continue;
+            const net = +((Number(tx.amount || 0) / 1e12) - fee).toFixed(4);
+            const txHash = String(tx.txid || tx.tx_hash || '').toLowerCase();
+            if (net >= 0.1 && /^[a-f0-9]{64}$/.test(txHash)) {
+              eligibleTransfers.push({ txHash, net });
+            }
+          }
+          const expectedTotal = +eligibleTransfers.reduce((sum, transfer) => sum + transfer.net, 0).toFixed(4);
+
+          const onChainUnits = await chainAdapter.getAssetBalance(NUM_ASSET_ID, uname).catch(() => 0);
+          const onChainNum = +(Number(onChainUnits || 0) / Number(CONFIG.CHAIN.UNITS_PER_NUM || 1000)).toFixed(4);
+          const delta = +(expectedTotal - onChainNum).toFixed(4);
+          const acc = chainLedger.ensure(uname);
+          acc.chainSettled = onChainNum;
+
+          if (delta <= 0.0001) {
+            if (acc.pending > 0) {
+              acc.pending = 0;
+              chainLedger.syncWallet(uname);
+            }
+            continue;
+          }
+
+          const activeCredit = mintQueue.jobs.some(job =>
+            job.username === uname && ['deposit', 'currency_mint'].includes(job.type)
+          );
+          const alreadyQueued = activeCredit || mintQueue.history.some(job =>
+            job.type === 'currency_mint' &&
+            job.username === uname &&
+            Number(job.snapshot?.targetTotal || 0) >= expectedTotal
+          );
+          if (delta < 0.1 || alreadyQueued) continue;
+
+          const claimedHashes = claimNativeCreditTransactions(
+            gameStore.gameDb,
+            uname,
+            acct.account_index,
+            eligibleTransfers.map(transfer => transfer.txHash)
+          );
+          const claimedSet = new Set(claimedHashes);
+          const newlyCreditable = +eligibleTransfers
+            .filter(transfer => claimedSet.has(transfer.txHash))
+            .reduce((sum, transfer) => sum + transfer.net, 0)
+            .toFixed(4);
+          const creditAmount = +Math.min(delta, newlyCreditable).toFixed(4);
+          if (creditAmount < 0.1) {
+            releaseNativeCreditTransactions(gameStore.gameDb, acct.account_index, claimedHashes);
+            continue;
+          }
+
+          const steps = [];
+          const reg = await chainAdapter.getUsernameKey(uname).catch(() => null);
+          if (!reg) {
+            steps.push({
+              key: 'register_user',
+              label: `Register @${uname}`,
+              operation: { kind: 'register_username', accountIndex: 0, username: uname, key: CONFIG.CHAIN.ISSUER_PUBLIC_KEY }
+            });
+          }
+          steps.push({
+            key: 'mint',
+            label: `Mint ${creditAmount} in-game NUM to @${uname}`,
+            operation: { kind: 'mint', accountIndex: 0, assetId: NUM_ASSET_ID, assetType: CURRENCY_ASSET_TYPE, recipient: uname, amountUnits: toUnits(creditAmount) }
+          });
+
+          chainLedger.addPending(uname, creditAmount);
+          try {
+            const job = mintQueue.enqueue({
+              type: 'currency_mint',
+              username: uname,
+              snapshot: { amount: creditAmount, targetTotal: +(onChainNum + creditAmount).toFixed(4), nativeTxHashes: claimedHashes },
+              idempotencyKey: `native-credit-${uname}-${claimedHashes.sort().join('-')}`,
+              steps
+            });
+            mintQueue._saveNow();
+          } catch (err) {
+            chainLedger.dropPending(uname, creditAmount);
+            releaseNativeCreditTransactions(gameStore.gameDb, acct.account_index, claimedHashes);
+            throw err;
+          }
+        } finally {
+          release();
         }
       }
     } catch (err) {

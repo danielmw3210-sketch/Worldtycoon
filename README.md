@@ -330,12 +330,12 @@ RPC details. Its testnet scripts and ports are not mainnet configuration.
 | `npm run build` | Create the production frontend in `dist/` |
 | `npm run desktop:build:online:win` | Build a Windows installer for a configured shared HTTPS server |
 | `npm run desktop:build:allinone:win` | Build the Windows local-node and solo-mining installer |
+| `npm test` | Run desktop, gameplay, and simulated end-to-end tests |
 | `npm run test:desktop` | Test desktop installer and local-node IPC behavior |
 | `npm start` | Start the Express server |
 | `npm run test:simulated-e2e` | Run the simulated signup-to-conquest and regression suite |
 
-There is no `npm test` script configured. The simulated integration suite
-starts its own test server and exercises guilds, collateralized treaty
+The simulated integration suite starts its own test server and exercises guilds, collateralized treaty
 settlement and breach, war declarations, marching and recall, as well as
 claims, upgrades through level 10, resources, owner-issued metal assets,
 equipment, and transaction rollback.
@@ -492,6 +492,12 @@ deploy/             Service and reverse-proxy templates
 The backend persists game state in SQLite when available and also writes JSON
 state files for compatibility. Accounts, transaction queues, ledgers, chain
 state, and deed metadata are stored separately under `server/data/` by default.
+The SQLite database also journals scanned blocks and wallet transfers, atomic
+NUM ledger entries, transfer reservations, and marketplace swap/escrow state.
+Player transfers and swap settlement use `BEGIN IMMEDIATE`; startup recovery
+releases orphaned transfer reservations and expires stale, unbid listings.
+Marketplace asset locks and unique operation nonces prevent concurrent listings
+or replayed settlement jobs from claiming the same asset twice.
 Runtime databases and account/state files are ignored by Git; back them up
 securely before moving or replacing a deployment. **Before pulling this
 revision into an existing checkout, back up and move the runtime files out of

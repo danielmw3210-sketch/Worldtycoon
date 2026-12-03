@@ -1,6 +1,18 @@
 import { numistaRpc } from '../numista/rpc.js';
 
-export function registerExplorerRoutes(app) {
+export function registerExplorerRoutes(app, { chainActivity = null } = {}) {
+app.get('/api/explorer/miners', (req, res) => {
+  if (!chainActivity?.db) {
+    return res.status(503).json({ error: 'Persistent chain activity storage is unavailable' });
+  }
+  try {
+    const count = Math.max(1, Math.min(100, Math.trunc(Number(req.query.count) || 20)));
+    res.json(chainActivity.getMinerActivity(count));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/explorer/status', async (req, res) => {
   try {
     const [info, lastHeader, txPool, peers] = await Promise.allSettled([

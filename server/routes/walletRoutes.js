@@ -7,6 +7,19 @@ import { chainAdapter } from '../numista/chainAdapter.js';
 import { numistaRpc } from '../numista/rpc.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE, CURRENCY_SCHEMA, toUnits, metadataHash } from '../data/deedRegistry.js';
+import { tryAcquireNativeCreditLock } from '../payment/nativeCreditLock.js';
+import {
+  claimNativeCreditTransactions,
+  findUnclaimedNativeCreditTransactions,
+  releaseNativeCreditTransactions
+} from '../payment/nativeCreditIdempotency.js';
+
+let nativeDepositScannerHandler = null;
+
+export async function scanAndCreditNativeDeposits(params) {
+  if (!nativeDepositScannerHandler) throw new Error('Native deposit scanner is not initialized');
+  return nativeDepositScannerHandler(params);
+}
 
 export function registerWalletRoutes(app, { requireSessionUser, requireUser, getOrCreateReceiveAddress, walletView, atomicUnitsToDecimal, assetUnitsToNum }) {
 app.get('/api/wallet', async (req, res) => {
@@ -103,8 +116,6 @@ app.post('/api/wallet/withdraw', async (req, res) => {
   }
 });
 
-const nativeAutoCreditJobs = new Map();
-
 /**
  * Stateless native-deposit credit.
  *
@@ -116,14 +127,35 @@ const nativeAutoCreditJobs = new Map();
  */
 async function autoCreditNativeDeposits(username, receiveAddress, receiveInfo) {
   if (chainAdapter.mode !== 'live') return null;
-  if (nativeAutoCreditJobs.has(username)) return null;
+  const release = tryAcquireNativeCreditLock(username);
+  if (!release) return null;
+  try {
+    return await autoCreditNativeDepositsLocked(username, receiveAddress, receiveInfo);
+  } finally {
+    release();
+  }
+}
+
+nativeDepositScannerHandler = async ({ username, accountIndex }) => {
+  const user = userManager.getUser(username);
+  const receiveAddress = user?.receiveAddress;
+  if (!receiveAddress || Number(receiveAddress.accountIndex) !== Number(accountIndex)) return null;
+  const receiveInfo = await numistaRpc.getSubaddressReceiveInfo(
+    receiveAddress.accountIndex,
+    receiveAddress.addressIndex || 0
+  );
+  return autoCreditNativeDeposits(username, receiveAddress, receiveInfo);
+};
+
+async function autoCreditNativeDepositsLocked(username, receiveAddress, receiveInfo) {
   if (mintQueue.jobs.some(job => job.username === username && ['deposit', 'currency_mint'].includes(job.type))) return null;
 
   const minConf = Number(CONFIG.CHAIN.CONFIRMATIONS) || 10;
   const incoming = (receiveInfo.incomingTransfers || []).filter(
     transfer => transfer.status === 'confirmed' &&
       Number(transfer.confirmations) >= minConf &&
-      Number(transfer.amount) > 0
+      Number(transfer.amount) > 0 &&
+      /^[a-f0-9]{64}$/i.test(String(transfer.txHash || ''))
   );
   if (!incoming.length) return null;
 
@@ -140,7 +172,15 @@ async function autoCreditNativeDeposits(username, receiveAddress, receiveInfo) {
     ...(outgoingResult?.pool || [])
   ];
   const totalOutgoing = outgoing.reduce((sum, transfer) => sum + Number(transfer.amount || 0), 0) / 1e12;
-  const uncredited = +(totalIncoming - totalOutgoing).toFixed(4);
+  const unclaimedHashes = new Set(findUnclaimedNativeCreditTransactions(
+    gameStore.gameDb,
+    receiveAddress.accountIndex,
+    incoming.map(transfer => transfer.txHash)
+  ));
+  const unclaimedIncoming = incoming.filter(transfer => unclaimedHashes.has(String(transfer.txHash).toLowerCase()));
+  if (!unclaimedIncoming.length) return null;
+  const unclaimedAmount = unclaimedIncoming.reduce((sum, transfer) => sum + Number(transfer.amount || 0), 0);
+  const uncredited = +Math.min(totalIncoming - totalOutgoing, unclaimedAmount).toFixed(4);
   if (!(uncredited > 0)) return null;
 
   const fee = +(Number(CONFIG.ECONOMY.TRANSFER_NETWORK_FEE_NUM) || 0.05).toFixed(4);
@@ -150,14 +190,43 @@ async function autoCreditNativeDeposits(username, receiveAddress, receiveInfo) {
   if (creditAmount < 0.1) return null;
   if (Number(receiveInfo.unlockedBalance || 0) < +(nativeAmount + 0.01).toFixed(4)) return null;
 
-  const jobPromise = (async () => {
+  const claimedDepositHashes = claimNativeCreditTransactions(
+    gameStore.gameDb,
+    username,
+    receiveAddress.accountIndex,
+    unclaimedIncoming.map(transfer => transfer.txHash)
+  );
+  const claimedDepositSet = new Set(claimedDepositHashes);
+  const claimedAmount = unclaimedIncoming
+    .filter(transfer => claimedDepositSet.has(String(transfer.txHash).toLowerCase()))
+    .reduce((sum, transfer) => sum + Number(transfer.amount || 0), 0);
+  const claimedNativeAmount = +(Math.min(totalIncoming - totalOutgoing, claimedAmount) - gasReserve).toFixed(4);
+  const claimedCreditAmount = +(claimedNativeAmount - fee).toFixed(4);
+  if (claimedCreditAmount < 0.1) {
+    releaseNativeCreditTransactions(gameStore.gameDb, receiveAddress.accountIndex, claimedDepositHashes);
+    return null;
+  }
+  if (Number(receiveInfo.unlockedBalance || 0) < +(claimedNativeAmount + 0.01).toFixed(4)) {
+    releaseNativeCreditTransactions(gameStore.gameDb, receiveAddress.accountIndex, claimedDepositHashes);
+    return null;
+  }
+
+  return (async () => {
     const balanceBeforeUnits = Number(await chainAdapter.getAssetBalance(NUM_ASSET_ID, username));
     const vaultInfo = await numistaRpc.getWalletAddress(0, 0);
     const nativeTx = await numistaRpc.sendTransfer({
       toAddress: vaultInfo.address,
-      amountNum: nativeAmount,
+      amountNum: claimedNativeAmount,
       accountIndex: receiveAddress.accountIndex
     });
+    if (!nativeTx.txHash) throw new Error('Native sweep did not return a transaction hash');
+    const claimedSweepHashes = claimNativeCreditTransactions(
+      gameStore.gameDb,
+      username,
+      receiveAddress.accountIndex,
+      [nativeTx.txHash]
+    );
+    if (!claimedSweepHashes.length) return null;
 
     const steps = [];
     const assetExists = await chainAdapter.getAsset(NUM_ASSET_ID);
@@ -190,46 +259,41 @@ async function autoCreditNativeDeposits(username, receiveAddress, receiveInfo) {
     }
     steps.push({
       key: 'mint',
-      label: `Auto-convert ${creditAmount} native NUM to in-game NUM`,
+      label: `Auto-convert ${claimedCreditAmount} native NUM to in-game NUM`,
       operation: {
         kind: 'mint',
         accountIndex: 0,
         assetId: NUM_ASSET_ID,
         assetType: CURRENCY_ASSET_TYPE,
         recipient: username,
-        amountUnits: toUnits(creditAmount)
+        amountUnits: toUnits(claimedCreditAmount)
       }
     });
 
-    chainLedger.addPending(username, creditAmount);
+    chainLedger.addPending(username, claimedCreditAmount);
     try {
-      return mintQueue.enqueue({
+      const job = mintQueue.enqueue({
         type: 'deposit',
         username,
         assetId: NUM_ASSET_ID,
         snapshot: {
-          amount: creditAmount,
+          amount: claimedCreditAmount,
           balanceBeforeUnits,
           fee,
           nativeTxHash: nativeTx.txHash,
           depositTxHash: nativeTx.txHash,
-          depositTxHashes: [nativeTx.txHash]
+          depositTxHashes: claimedDepositHashes
         },
-        meta: { name: `Auto-convert ${creditAmount} native NUM to in-game NUM` },
+        meta: { name: `Auto-convert ${claimedCreditAmount} native NUM to in-game NUM` },
         steps
       });
+      mintQueue._saveNow();
+      return job;
     } catch (err) {
-      chainLedger.dropPending(username, creditAmount);
+      chainLedger.dropPending(username, claimedCreditAmount);
       throw err;
     }
   })();
-
-  nativeAutoCreditJobs.set(username, jobPromise);
-  try {
-    return await jobPromise;
-  } finally {
-    nativeAutoCreditJobs.delete(username);
-  }
 }
 
 app.post('/api/wallet/convert-to-game', async (req, res) => {
@@ -261,6 +325,23 @@ app.post('/api/wallet/convert-to-game', async (req, res) => {
       amountNum: totalNativeRequired,
       accountIndex: recv.accountIndex
     });
+    if (!nativeTx.txHash) throw new Error('Native conversion did not return a transaction hash');
+    const claimedHashes = claimNativeCreditTransactions(
+      gameStore.gameDb,
+      username,
+      recv.accountIndex,
+      [nativeTx.txHash]
+    );
+    if (!claimedHashes.length) {
+      return res.status(202).json({
+        success: true,
+        pending: true,
+        amount,
+        fee,
+        nativeTxHash: nativeTx.txHash,
+        wallet: walletView(username)
+      });
+    }
 
     // Mint in-game NUM asset tokens with gas paid by player's native account
     const steps = [];
@@ -315,6 +396,7 @@ app.post('/api/wallet/convert-to-game', async (req, res) => {
       meta: { name: `Convert ${amount} native NUM ? In-Game NUM` },
       steps
     });
+    mintQueue._saveNow();
 
     res.json({
       success: true,

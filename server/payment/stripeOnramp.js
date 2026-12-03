@@ -221,6 +221,16 @@ export class StripeOnramp {
     return Object.values(this.state.orders).find(order => order.checkoutSessionId === sessionId) || null;
   }
 
+  listOrdersForUser(username, limit = 50) {
+    const cleanUsername = String(username || '').trim().toLowerCase();
+    const count = Math.max(1, Math.min(100, Math.trunc(Number(limit) || 50)));
+    return Object.values(this.state.orders)
+      .filter(order => String(order.username || '').toLowerCase() === cleanUsername)
+      .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || 0) - Date.parse(a.updatedAt || a.createdAt || 0))
+      .slice(0, count)
+      .map(order => this.publicOrder(order));
+  }
+
   async findOrderForPaymentIntent(paymentIntentId) {
     const existing = Object.values(this.state.orders).find(order => order.paymentIntentId === paymentIntentId);
     if (existing || !paymentIntentId || !process.env.STRIPE_SECRET_KEY) return existing || null;

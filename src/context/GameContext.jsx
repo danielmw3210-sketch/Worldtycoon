@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useMining } from './useMining';
 import { requestApiJson } from '../apiClient.js';
 
@@ -35,6 +35,9 @@ export function GameProvider({ children }) {
     totalBalance: 0,
     recentTransfers: []
   });
+  const [walletActivity, setWalletActivity] = useState([]);
+  const [walletActivityError, setWalletActivityError] = useState('');
+  const walletActivityStatuses = useRef(new Map());
 
   // Network State
   const [network, setNetwork] = useState({
@@ -144,6 +147,9 @@ const register = async (username, password) => {
     stopMining();
     setUser(null);
     setWallet({ balance: 0, unlockedBalance: 0, pendingBalance: 0, lockedBalance: 0, totalBalance: 0, recentTransfers: [] });
+    setWalletActivity([]);
+    setWalletActivityError('');
+    walletActivityStatuses.current.clear();
     localStorage.removeItem('goldnumista_user');
     addToast('Logged out of Worldtycoon', 'info');
   };
@@ -175,6 +181,44 @@ const register = async (username, password) => {
       }
     } catch (err) {
       console.error("Failed to fetch wallet:", err);
+    }
+  };
+
+  const refreshWalletActivity = async (username = user?.username, token = user?.token) => {
+    if (!username || !token) {
+      setWalletActivity([]);
+      setWalletActivityError('');
+      walletActivityStatuses.current.clear();
+      return;
+    }
+
+    try {
+      const data = await requestApiJson('/api/wallet/activity', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const activities = Array.isArray(data.activities) ? data.activities : [];
+      const previousStatuses = walletActivityStatuses.current;
+      const nextStatuses = new Map(activities.map(activity => [activity.id, activity.status]));
+      let settlementChanged = false;
+
+      for (const activity of activities) {
+        const previousStatus = previousStatuses.get(activity.id);
+        if (!['pending', 'locked'].includes(previousStatus) ||
+            !['completed', 'expired', 'refunded', 'failed'].includes(activity.status)) continue;
+        settlementChanged = true;
+        const result = activity.status === 'completed' ? 'completed'
+          : activity.status === 'expired' ? 'expired' : 'needs attention';
+        addToast(`${activity.source}: ${activity.description} ${result}.`,
+          activity.status === 'completed' ? 'success' : 'info');
+      }
+
+      walletActivityStatuses.current = nextStatuses;
+      setWalletActivity(activities);
+      setWalletActivityError('');
+      if (settlementChanged) await refreshWallet(username, token);
+    } catch (error) {
+      console.error('Failed to fetch wallet activity:', error);
+      setWalletActivityError(error.message || 'Wallet activity is temporarily unavailable');
     }
   };
 
@@ -227,7 +271,7 @@ const register = async (username, password) => {
   }, [user?.username, user?.token]);
 
   useEffect(() => {
-    Promise.all([refreshPlots(), refreshWallet(), refreshNetwork()]).finally(() => {
+    Promise.all([refreshPlots(), refreshWallet(), refreshNetwork(), refreshWalletActivity()]).finally(() => {
       setLoading(false);
     });
 
@@ -235,6 +279,7 @@ const register = async (username, password) => {
       refreshPlots();
       refreshWallet();
       refreshNetwork();
+      refreshWalletActivity();
     }, 7000);
 
     return () => clearInterval(interval);
@@ -409,6 +454,8 @@ const register = async (username, password) => {
         mapStyle,
         setMapStyle,
         wallet,
+        walletActivity,
+        walletActivityError,
         network,
         loading,
         refreshPlots,

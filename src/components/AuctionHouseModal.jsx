@@ -4,6 +4,20 @@ import GameSprite from './GameSprite';
 import { townSprite } from './sprites';
 import { Gavel, Coins, Clock, Plus, ShoppingBag, X } from 'lucide-react';
 
+function formatCountdown(endsAt, now) {
+  const endTime = Date.parse(endsAt);
+  if (!Number.isFinite(endTime)) return '—';
+  const remaining = Math.max(0, endTime - now);
+  const totalSeconds = Math.floor(remaining / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return days > 0
+    ? `${days}d ${hours}h ${minutes}m`
+    : `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
 export default function AuctionHouseModal() {
   const { user, wallet, plots, setActiveModal, refreshWallet, addToast } = useGame();
   const [auctions, setAuctions] = useState([]);
@@ -18,6 +32,7 @@ export default function AuctionHouseModal() {
   const [startingBid, setStartingBid] = useState('10');
   const [buyoutPrice, setBuyoutPrice] = useState('25');
   const [durationHours, setDurationHours] = useState('24');
+  const [clock, setClock] = useState(Date.now());
 
   const myPlots = (plots || []).filter(p => p.isClaimed && String(p.owner || '').toLowerCase() === String(user?.username || '').toLowerCase());
 
@@ -28,13 +43,20 @@ export default function AuctionHouseModal() {
         const data = await res.json();
         const list = data.auctions || [];
         setAuctions(list);
-        if (!selected && list.length > 0) setSelected(list);
-        else if (selected) { const u = list.find(a => a.id === selected.id); if (u) setSelected(u); }
+        setSelected(current => {
+          if (!current) return list[0] || null;
+          return list.find(auction => auction.id === current.id) || current;
+        });
       }
     } catch {}
   };
 
-  useEffect(() => { fetchAuctions(); const id = setInterval(fetchAuctions, 5000); return () => clearInterval(id); }, []);
+  useEffect(() => {
+    fetchAuctions();
+    const id = setInterval(fetchAuctions, 5000);
+    const clockId = setInterval(() => setClock(Date.now()), 1000);
+    return () => { clearInterval(id); clearInterval(clockId); };
+  }, []);
 
   const handleBid = async (auctionId) => {
     const val = parseFloat(bidAmount);
@@ -107,8 +129,8 @@ export default function AuctionHouseModal() {
           <div className="flex flex-col flex-1 overflow-hidden">
             <div className="px-4 py-2 bg-slate-950/60 border-b border-slate-800 flex gap-1.5 overflow-x-auto">{categories.map(c => <button key={c} onClick={() => setFilter(c)} className={'px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ' + (filter === c ? 'bg-amber-600 text-white' : 'bg-slate-900 text-slate-400 hover:text-white')}>{c}</button>)}</div>
             <div className="grid grid-cols-1 md:grid-cols-2 flex-1 overflow-y-auto divide-y md:divide-y-0 md:divide-x divide-slate-800">
-              <div className="p-3 space-y-2 overflow-y-auto">{visible.length === 0 ? <p className="text-xs text-slate-500 p-4 text-center">No listings in this category yet.</p> : visible.map(a => { const exp = a.status === 'expired' || a.status === 'settled' || Date.now() >= new Date(a.endsAt).getTime(); return (<button key={a.id} onClick={() => setSelected(a)} className={'w-full text-left p-3 rounded-xl border transition ' + (selected?.id === a.id ? 'bg-amber-950/30 border-amber-500/50' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700')}><div className="flex items-center justify-between gap-2"><span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-slate-800 text-amber-300">{a.category || a.assetType}</span><span className={'text-[10px] font-mono ' + (exp ? 'text-rose-400' : 'text-emerald-400')}>{exp ? (a.status === 'settled' ? 'SETTLED' : 'EXPIRED') : 'LIVE'}</span></div><div className="text-xs font-bold text-white mt-1.5">{a.title}</div><div className="flex items-center justify-between text-[11px] text-slate-400 mt-1 font-mono"><span>Bid: <strong className="text-amber-300">{a.currentBid} NUM</strong></span>{a.buyoutPrice && <span>Buyout: <strong className="text-emerald-300">{a.buyoutPrice} NUM</strong></span>}</div></button>); })}</div>
-              <div className="p-4 flex flex-col justify-between bg-slate-950/40">{selected ? (() => { const exp = selected.status === 'expired' || selected.status === 'settled' || Date.now() >= new Date(selected.endsAt).getTime(); return (<div className="space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-mono text-amber-400">{selected.category || selected.assetType}</span><span className="text-[11px] font-mono text-slate-400 flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> {exp ? 'Ended' : new Date(selected.endsAt).toLocaleString()}</span></div><h3 className="text-base font-black text-white">{selected.title}</h3><div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5 text-xs font-mono"><div className="flex justify-between"><span className="text-slate-400">Seller:</span><span className="text-white">{selected.seller}</span></div><div className="flex justify-between"><span className="text-slate-400">Highest Bid:</span><span className="text-amber-400 font-bold">{selected.currentBid} NUM</span></div><div className="flex justify-between"><span className="text-slate-400">Leader:</span><span className="text-emerald-300">{selected.highestBidder || 'None'}</span></div>{selected.buyoutPrice && <div className="flex justify-between"><span className="text-slate-400">Instant Buyout:</span><span className="text-emerald-400 font-bold">{selected.buyoutPrice} NUM</span></div>}</div>{!exp ? (<div className="space-y-2.5 pt-2"><div className="flex gap-2"><input type="number" step="0.1" value={bidAmount} onChange={e => setBidAmount(e.target.value)} placeholder={`> ${selected.currentBid} NUM`} className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white" /><button disabled={submitting} onClick={() => handleBid(selected.id)} className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1"><Coins className="w-3.5 h-3.5" /> Place Bid</button></div>{selected.buyoutPrice && (<button disabled={submitting} onClick={() => handleBuyout(selected.id)} className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"><ShoppingBag className="w-4 h-4" /> Instant Buyout ({selected.buyoutPrice} NUM · 5% Vault Tax)</button>)}</div>) : (<div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 text-xs text-rose-300 font-mono text-center">This auction has {selected.status === 'settled' ? 'settled on-chain' : 'expired'}.</div>)}</div>); })() : <p className="text-xs text-slate-500 text-center my-auto">Select an auction lot to inspect or bid.</p>}</div>
+              <div className="p-3 space-y-2 overflow-y-auto">{visible.length === 0 ? <p className="text-xs text-slate-500 p-4 text-center">No listings in this category yet.</p> : visible.map(a => { const exp = a.status === 'expired' || a.status === 'settled' || clock >= new Date(a.endsAt).getTime(); const escrowed = Boolean(a.highestBidder || a.pendingBidJobId); return (<button key={a.id} onClick={() => setSelected(a)} className={'w-full text-left p-3 rounded-xl border transition ' + (selected?.id === a.id ? 'bg-amber-950/30 border-amber-500/50' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700')}><div className="flex items-center justify-between gap-2"><span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-slate-800 text-amber-300">{a.category || a.assetType}</span><span className={'text-[10px] font-mono ' + (exp ? 'text-rose-400' : 'text-emerald-400')}>{exp ? (a.status === 'settled' ? 'SETTLED' : 'EXPIRED') : `LIVE · ${formatCountdown(a.endsAt, clock)}`}</span></div><div className="mt-1.5 flex items-center justify-between gap-2"><div className="truncate text-xs font-bold text-white">{a.title}</div>{escrowed && !exp && <span className="shrink-0 rounded border border-amber-700/70 bg-amber-950/50 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">{a.pendingBidJobId ? 'BID LOCKED' : 'ESCROWED'}</span>}</div><div className="flex items-center justify-between text-[11px] text-slate-400 mt-1 font-mono"><span>Bid: <strong className="text-amber-300">{a.currentBid} NUM</strong></span>{a.buyoutPrice && <span>Buyout: <strong className="text-emerald-300">{a.buyoutPrice} NUM</strong></span>}</div></button>); })}</div>
+              <div className="p-4 flex flex-col justify-between bg-slate-950/40">{selected ? (() => { const exp = selected.status === 'expired' || selected.status === 'settled' || clock >= new Date(selected.endsAt).getTime(); const escrowed = Boolean(selected.highestBidder || selected.pendingBidJobId); return (<div className="space-y-3"><div className="flex items-center justify-between"><span className="text-xs font-mono text-amber-400">{selected.category || selected.assetType}</span><span className="text-[11px] font-mono text-slate-400 flex items-center gap-1"><Clock className="w-3.5 h-3.5" /> {exp ? 'Ended' : `Expires in ${formatCountdown(selected.endsAt, clock)}`}</span></div>{escrowed && !exp && <span className="inline-flex rounded border border-amber-700/70 bg-amber-950/50 px-2 py-1 text-[10px] font-bold text-amber-300">{selected.pendingBidJobId ? 'BID LOCKED · CONFIRMING' : 'BID ESCROWED'}</span>}<h3 className="text-base font-black text-white">{selected.title}</h3><div className="p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5 text-xs font-mono"><div className="flex justify-between"><span className="text-slate-400">Seller:</span><span className="text-white">{selected.seller}</span></div><div className="flex justify-between"><span className="text-slate-400">Highest Bid:</span><span className="text-amber-400 font-bold">{selected.currentBid} NUM</span></div><div className="flex justify-between"><span className="text-slate-400">Leader:</span><span className="text-emerald-300">{selected.highestBidder || 'None'}</span></div>{selected.buyoutPrice && <div className="flex justify-between"><span className="text-slate-400">Instant Buyout:</span><span className="text-emerald-400 font-bold">{selected.buyoutPrice} NUM</span></div>}</div>{!exp ? (<div className="space-y-2.5 pt-2"><div className="flex gap-2"><input type="number" step="0.1" value={bidAmount} onChange={e => setBidAmount(e.target.value)} placeholder={`> ${selected.currentBid} NUM`} className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono text-white" /><button disabled={submitting} onClick={() => handleBid(selected.id)} className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1"><Coins className="w-3.5 h-3.5" /> Place Bid</button></div>{selected.buyoutPrice && (<button disabled={submitting} onClick={() => handleBuyout(selected.id)} className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"><ShoppingBag className="w-4 h-4" /> Instant Buyout ({selected.buyoutPrice} NUM · 5% Vault Tax)</button>)}</div>) : (<div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 text-xs text-rose-300 font-mono text-center">This auction has {selected.status === 'settled' ? 'settled on-chain' : 'expired'}.</div>)}</div>); })() : <p className="text-xs text-slate-500 text-center my-auto">Select an auction lot to inspect or bid.</p>}</div>
             </div>
           </div>
         )}

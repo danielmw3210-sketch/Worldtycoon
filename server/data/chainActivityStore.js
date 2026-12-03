@@ -302,6 +302,33 @@ export class ChainActivityStore {
     return row ? this.getAtomicSwap(row.swap_id) : null;
   }
 
+  listTransactionsForUser(username, limit = 50) {
+    requireDatabase(this.db);
+    const count = Math.max(1, Math.min(100, Math.trunc(Number(limit) || 50)));
+    return this.db.prepare(
+      `SELECT txid, direction, amount_atomic, status, confirmations, created_at, credited_at
+       FROM chain_transactions
+       WHERE lower(user_id) = ? AND direction = 'in'
+       ORDER BY created_at DESC LIMIT ?`
+    ).all(String(username || '').trim().toLowerCase(), count);
+  }
+
+  listAtomicSwapsForUser(username, limit = 50) {
+    requireDatabase(this.db);
+    const count = Math.max(1, Math.min(100, Math.trunc(Number(limit) || 50)));
+    return this.db.prepare(
+      `SELECT swap_id, swap_type, asset_key, seller, buyer, amount_atomic, state,
+              expires_at, created_at, updated_at, payload_json
+       FROM atomic_swaps
+       WHERE lower(seller) = ? OR lower(buyer) = ?
+       ORDER BY updated_at DESC LIMIT ?`
+    ).all(String(username || '').trim().toLowerCase(), String(username || '').trim().toLowerCase(), count)
+      .map(({ payload_json, ...row }) => ({
+        ...row,
+        payload: JSON.parse(payload_json)
+      }));
+  }
+
   getNextBlockHeight() {
     requireDatabase(this.db);
     const row = this.db.prepare(

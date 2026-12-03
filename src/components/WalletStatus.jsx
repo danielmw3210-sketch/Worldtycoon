@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useGame } from '../context/GameContext';
 import { withdrawProblem } from '../utils/numistaAddress';
+import WalletActivityFeed from './WalletActivityFeed';
 import {
   ShieldCheck,
   CreditCard,
   Copy,
-  ArrowDownLeft,
   ArrowUpRight,
   Send,
   Server,
@@ -326,7 +326,7 @@ const locked = wallet?.lockedBalance ?? 0;
                         <Clock className="w-3 h-3" /> +{pending.toFixed(4)} pending
                       </span>
                     )}
-                    {locked > 0 && <span className="text-slate-400">{locked.toFixed(4)} locked</span>}
+                    <span className="text-slate-400">{locked.toFixed(4)} reserved / escrowed</span>
                   </div>
                 </div>
                 <div className="flex flex-col items-end gap-2">
@@ -509,46 +509,7 @@ const locked = wallet?.lockedBalance ?? 0;
                 )}
               </div>
 
-              {/* Transfers History */}
-              <div className="space-y-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-400 font-mono block">
-                  Recent Ledger Transactions
-                </span>
-
-                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                  {(wallet?.recentTransfers || []).length === 0 ? (
-                    <div className="text-xs text-slate-500 italic p-4 text-center">
-                      No recent transfers recorded. Mine or buy NUM to begin.
-                    </div>
-                  ) : (
-                    wallet.recentTransfers.map((tx, idx) => (
-                      <div
-                        key={tx.id || idx}
-                        className="p-3 rounded-xl bg-slate-900/80 border border-slate-800/80 flex items-center justify-between text-xs"
-                      >
-                        <div className="flex items-center space-x-2.5 min-w-0">
-                          <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                            tx.amount >= 0 ? 'bg-emerald-950 text-emerald-400 border border-emerald-800' : 'bg-rose-950 text-rose-400 border border-rose-800'
-                          }`}>
-                            {tx.amount >= 0 ? <ArrowDownLeft className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="font-semibold text-slate-200 truncate">{tx.description}</div>
-                            <div className="text-[10px] text-slate-500 font-mono truncate max-w-[200px]">
-                              {tx.txHash ? `TX: ${tx.txHash}` : tx.status ? `Status: ${tx.status}` : 'Local ledger entry'}
-                            </div>
-                          </div>
-                        </div>
-                        <div className={`font-mono font-bold text-sm shrink-0 ${
-                          tx.amount >= 0 ? 'text-emerald-400' : 'text-slate-200'
-                        }`}>
-                          {tx.amount >= 0 ? `+${Number(tx.amount).toFixed(4)}` : Number(tx.amount).toFixed(4)} NUM
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
+              <WalletActivityFeed />
             </>
           )}
 

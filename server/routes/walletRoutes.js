@@ -8,6 +8,7 @@ import { numistaRpc } from '../numista/rpc.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { NUM_ASSET_ID, CURRENCY_ASSET_TYPE, CURRENCY_SCHEMA, toUnits, metadataHash } from '../data/deedRegistry.js';
 import { tryAcquireNativeCreditLock } from '../payment/nativeCreditLock.js';
+import { stripeOnramp } from '../payment/stripeOnramp.js';
 import {
   claimNativeCreditTransactions,
   findUnclaimedNativeCreditTransactions,
@@ -15,6 +16,13 @@ import {
 } from '../payment/nativeCreditIdempotency.js';
 
 let nativeDepositScannerHandler = null;
+
+function stripeActivityStatus(status) {
+  if (status === 'fulfilled') return 'completed';
+  if (status === 'expired') return 'expired';
+  if (status === 'manual_review' || status === 'checkout_failed') return 'failed';
+  return 'pending';
+}
 
 export async function scanAndCreditNativeDeposits(params) {
   if (!nativeDepositScannerHandler) throw new Error('Native deposit scanner is not initialized');
@@ -46,6 +54,94 @@ app.get('/api/wallet', async (req, res) => {
   }
 
   res.status(404).json({ error: 'User not found' });
+});
+
+app.get('/api/wallet/activity', (req, res) => {
+  const username = requireSessionUser(req, res);
+  if (!username) return;
+
+  try {
+    const activities = [];
+    for (const order of stripeOnramp.listOrdersForUser(username)) {
+      activities.push({
+        id: `stripe:${order.id}`,
+        source: 'Stripe top-up',
+        status: stripeActivityStatus(order.status),
+        sourceStatus: order.status,
+        amount: Number(order.numAmount) || 0,
+        description: order.destination === 'native_wallet' ? 'Stripe purchase to native wallet' : 'Stripe game-balance top-up',
+        createdAt: order.createdAt,
+        txHash: order.txHash || null
+      });
+    }
+
+    const activityStore = gameStore.chainActivity;
+    if (activityStore?.db) {
+      for (const transaction of activityStore.listTransactionsForUser(username)) {
+        activities.push({
+          id: `native:${transaction.txid}`,
+          source: 'Native deposit',
+          status: transaction.status === 'credited' ? 'completed'
+            : transaction.status === 'failed' ? 'failed' : 'pending',
+          sourceStatus: transaction.status,
+          amount: Number(atomicUnitsToDecimal(transaction.amount_atomic)) || 0,
+          description: transaction.status === 'credited'
+            ? 'Native NUM deposit credited'
+            : 'Native NUM deposit awaiting game-balance credit',
+          createdAt: transaction.created_at,
+          txHash: transaction.txid
+        });
+      }
+
+      for (const swap of activityStore.listAtomicSwapsForUser(username)) {
+        const label = [swap.payload?.category, swap.payload?.assetRef].filter(Boolean).join(': ');
+        activities.push({
+          id: `swap:${swap.swap_id}`,
+          source: 'Atomic swap',
+          status: swap.state,
+          sourceStatus: swap.state,
+          amount: swap.amount_atomic == null ? null : Number(atomicUnitsToDecimal(swap.amount_atomic)),
+          description: label ? `Swap · ${label}` : `Swap · ${swap.asset_key}`,
+          createdAt: swap.created_at,
+          updatedAt: swap.updated_at,
+          expiresAt: swap.expires_at
+        });
+      }
+    }
+
+    if (gameStore.gameDb) {
+      const reservations = gameStore.gameDb.prepare(
+        `SELECT job_id, from_username, to_username, amount, status, created_at, updated_at
+         FROM wallet_transfer_reservations
+         WHERE lower(from_username) = ? OR lower(to_username) = ?
+         ORDER BY updated_at DESC LIMIT 100`
+      ).all(username, username);
+      for (const reservation of reservations) {
+        const sent = reservation.from_username.toLowerCase() === username;
+        activities.push({
+          id: `transfer:${reservation.job_id}`,
+          source: 'In-game transfer',
+          status: reservation.status === 'reserved' ? 'locked'
+            : reservation.status === 'completed' ? 'completed' : 'refunded',
+          sourceStatus: reservation.status,
+          amount: (sent ? -1 : 1) * Number(reservation.amount),
+          description: sent
+            ? `Transfer to @${reservation.to_username}`
+            : `Transfer from @${reservation.from_username}`,
+          createdAt: reservation.created_at,
+          updatedAt: reservation.updated_at
+        });
+      }
+    }
+
+    activities.sort((a, b) =>
+      Date.parse(b.updatedAt || b.createdAt || 0) - Date.parse(a.updatedAt || a.createdAt || 0)
+    );
+    res.json({ activities: activities.slice(0, 100) });
+  } catch (err) {
+    console.error(`[wallet] Could not load activity for @${username}: ${err.message}`);
+    res.status(503).json({ error: 'Wallet activity is temporarily unavailable' });
+  }
 });
 
 

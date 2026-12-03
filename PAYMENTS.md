@@ -47,6 +47,16 @@ reported complete only after chain confirmation. Wallet delivery is a native
 NUM treasury transfer; uncertain outcomes require manual chain reconciliation
 and are never automatically resent.
 
+## Player wallet activity
+
+The authenticated `GET /api/wallet/activity` endpoint returns recent activity
+for the session owner only. It combines Stripe top-ups, incoming native NUM
+deposits, durable in-game transfer reservations, and atomic swaps. The client
+polls the feed alongside the wallet balance; pending/locked items include swap
+expiry times where available, and terminal state changes generate in-app
+notifications. The endpoint is read-only and does not expose Stripe or wallet
+credentials.
+
 ## Before any live sale
 
 1. Verify mainnet RPC endpoints, network identity, currency asset ID, asset

@@ -1,12 +1,15 @@
 import React from 'react';
 import { AlertTriangle, Copy, KeyRound, Send, Wallet } from 'lucide-react';
 import { addressProblem } from '../utils/numistaAddress';
+import { useGame } from '../context/GameContext';
+import WalletActivityFeed from './WalletActivityFeed';
 
 function formatNum(value) {
   return Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 12 });
 }
 
 export default function DesktopWalletPanel({ active, onAddressChange, user, depositRequest }) {
+  const { wallet: gameWallet } = useGame();
   const [wallets, setWallets] = React.useState([]);
   const [name, setName] = React.useState('');
   const [password, setPassword] = React.useState('');
@@ -210,6 +213,21 @@ export default function DesktopWalletPanel({ active, onAddressChange, user, depo
 
         {error && <p role="alert" className="rounded-lg border border-rose-900 bg-rose-950/50 p-3 text-sm text-rose-200">{error}</p>}
         {notice && <p role="status" className="rounded-lg border border-emerald-900 bg-emerald-950/50 p-3 text-sm text-emerald-200">{notice}</p>}
+
+        {user && (
+          <section className="grid gap-4 rounded-xl border border-amber-900/50 bg-slate-900/70 p-4 lg:grid-cols-[minmax(0,0.7fr)_minmax(0,1.3fr)]">
+            <div className="self-start rounded-lg bg-slate-950 p-4">
+              <div className="text-xs font-bold uppercase tracking-wider text-amber-300">Game wallet · NUM</div>
+              <div className="mt-2 font-mono text-2xl font-black text-white">{formatNum(gameWallet?.balance)} NUM</div>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+                <span>Available</span>
+                <span>{formatNum(gameWallet?.lockedBalance)} reserved / escrowed</span>
+                {Number(gameWallet?.pendingBalance) > 0 && <span>{formatNum(gameWallet.pendingBalance)} pending</span>}
+              </div>
+            </div>
+            <WalletActivityFeed compact />
+          </section>
+        )}
 
         <section className="grid gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
           <div className="space-y-4 rounded-xl border border-slate-700 bg-slate-900/70 p-5">

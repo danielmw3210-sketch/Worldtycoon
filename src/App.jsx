@@ -73,6 +73,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#0b0e14]">
       {hasDesktopNode && <DesktopWorkspaceNav activeTab={desktopTab} onSelect={setDesktopTab} />}
+      <TransactionToast />
 
       <div className={hasDesktopNode && desktopTab !== 'game' ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
         <Navbar />
@@ -104,7 +105,6 @@ export default function App() {
         {activeModal === 'resources' && <ResourceManagementModal />}
         {activeModal === 'admin' && <AdminModal />}
         {activeModal === 'diplomacy' && <DiplomacyModal />}
-        <TransactionToast />
       </div>
 
       {hasDesktopNode && (

@@ -46,6 +46,7 @@ const [
 const { tryAcquireNativeCreditLock } = await import('../payment/nativeCreditLock.js');
 const { ChainActivityStore } = await import('./chainActivityStore.js');
 const { ChainActivityScanner } = await import('../numista/chainActivityScanner.js');
+const { StripeOnramp } = await import('../payment/stripeOnramp.js');
 const {
   claimNativeCreditTransactions,
   ensureNativeCreditClaimsTable,
@@ -246,6 +247,89 @@ test('chain activity scans keep duplicate transaction IDs idempotent', () => {
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM chain_transactions').get().count, 1);
   assert.equal(db.prepare('SELECT confirmations FROM chain_transactions').get().confirmations, 5);
   db.close();
+});
+
+test('wallet activity storage filters native transactions and swaps to the owning player', () => {
+  const db = new DatabaseSync(':memory:');
+  const activity = new ChainActivityStore(db);
+  const txid = 'e'.repeat(64);
+  activity.upsertTransaction({
+    txid,
+    direction: 'in',
+    userId: 'audit-newcomer',
+    amountAtomic: '2500000000000',
+    confirmations: 2,
+    status: 'confirmed',
+    createdAt: 1_700_000_000
+  });
+  activity.upsertTransaction({
+    txid: 'f'.repeat(64),
+    direction: 'in',
+    userId: 'audit-counterparty',
+    amountAtomic: '1000000000000',
+    status: 'pending'
+  });
+  activity.createAtomicSwap({
+    swapId: 'activity-swap-owned',
+    nonce: 'activity-nonce-owned',
+    swapType: 'auction',
+    assetKey: 'Land Plot:owned',
+    seller: 'audit-newcomer',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    payload: { category: 'Land Plot', assetRef: 'owned' }
+  });
+  activity.createAtomicSwap({
+    swapId: 'activity-swap-bid',
+    nonce: 'activity-nonce-bid',
+    swapType: 'auction',
+    assetKey: 'Land Plot:bid',
+    seller: 'audit-counterparty',
+    buyer: 'audit-newcomer',
+    expiresAt: new Date(Date.now() + 60_000).toISOString()
+  });
+  activity.createAtomicSwap({
+    swapId: 'activity-swap-other',
+    nonce: 'activity-nonce-other',
+    swapType: 'auction',
+    assetKey: 'Land Plot:other',
+    seller: 'audit-counterparty'
+  });
+
+  assert.deepEqual(activity.listTransactionsForUser('AUDIT-NEWCOMER').map(row => row.txid), [txid]);
+  assert.deepEqual(
+    activity.listAtomicSwapsForUser('audit-newcomer').map(row => row.swap_id).sort(),
+    ['activity-swap-bid', 'activity-swap-owned']
+  );
+  db.close();
+});
+
+test('Stripe wallet activity only returns the authenticated player’s public orders', () => {
+  const stripe = new StripeOnramp({ file: path.join(tempDir, 'activity-orders.json') });
+  stripe.state.orders = {
+    mine: {
+      id: 'mine',
+      username: 'audit-newcomer',
+      amountPence: 500,
+      numAmount: 20,
+      destination: 'game_balance',
+      status: 'fulfillment_pending',
+      createdAt: '2026-01-01T00:00:00.000Z'
+    },
+    theirs: {
+      id: 'theirs',
+      username: 'audit-counterparty',
+      amountPence: 100,
+      numAmount: 4,
+      destination: 'game_balance',
+      status: 'fulfilled',
+      createdAt: '2026-01-02T00:00:00.000Z'
+    }
+  };
+
+  const orders = stripe.listOrdersForUser('AUDIT-NEWCOMER');
+  assert.deepEqual(orders.map(order => order.id), ['mine']);
+  assert.equal(orders[0].status, 'fulfillment_pending');
+  assert.equal(orders[0].numAmount, 20);
 });
 
 test('chain activity records unknown incoming wallet accounts as external without failing', async () => {

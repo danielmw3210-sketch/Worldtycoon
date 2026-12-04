@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useMining } from './useMining';
-import { requestApiJson } from '../apiClient.js';
+import { L2_EXPERIMENT_ENABLED, requestApiJson } from '../apiClient.js';
 
 const GameContext = createContext(null);
 
@@ -20,6 +20,11 @@ export function GameProvider({ children }) {
   const [selectedPlot, setSelectedPlot] = useState(null);
   const [activeRegion, setActiveRegion] = useState('ALL');
   const [loading, setLoading] = useState(true);
+  const [gameLayer, setGameLayer] = useState(() =>
+    L2_EXPERIMENT_ENABLED && localStorage.getItem('gameLayer') === 'l2' ? 'l2' : 'l1'
+  );
+  const [l2Account, setL2Account] = useState(null);
+  const [l2Status, setL2Status] = useState(null);
 
   // Map Tile Style (CARTO Dark, OSM Standard, Esri Satellite)
   const [mapStyle, setMapStyle] = useState(() => {
@@ -146,6 +151,10 @@ const register = async (username, password) => {
   const logout = () => {
     stopMining();
     setUser(null);
+    localStorage.setItem('gameLayer', 'l1');
+    setGameLayer('l1');
+    setL2Account(null);
+    setL2Status(null);
     setWallet({ balance: 0, unlockedBalance: 0, pendingBalance: 0, lockedBalance: 0, totalBalance: 0, recentTransfers: [] });
     setWalletActivity([]);
     setWalletActivityError('');
@@ -241,6 +250,114 @@ const register = async (username, password) => {
       console.error("Failed to fetch network:", err);
     }
   };
+
+  const refreshL2Status = async () => {
+    if (!L2_EXPERIMENT_ENABLED) return;
+    const status = await requestApiJson('/api/l2/status');
+    setL2Status(status);
+  };
+
+  const switchGameLayer = async nextLayer => {
+    if (!L2_EXPERIMENT_ENABLED || !['l1', 'l2'].includes(nextLayer)) return false;
+    if (nextLayer === gameLayer) return true;
+    if (nextLayer === 'l2') {
+      if (!user?.token) {
+        addToast('Sign in before enabling L2 Fast Solana Mode.', 'error');
+        return false;
+      }
+      try {
+        const account = await requestApiJson('/api/l2/account', {
+          headers: { Authorization: `Bearer ${user.token}` }
+        });
+        setL2Account(account);
+        localStorage.setItem('gameLayer', 'l2');
+        setGameLayer('l2');
+        setPlots([]);
+        setSelectedPlot(null);
+        setWallet({ balance: 0, unlockedBalance: 0, pendingBalance: 0, lockedBalance: 0, totalBalance: 0, recentTransfers: [] });
+        setWalletActivity([]);
+        setWalletActivityError('');
+        addToast('L2 account registered. Gameplay routes not yet migrated are blocked without touching L1.', 'info');
+      } catch (error) {
+        addToast(error.message || 'Could not connect to the L2 node.', 'error');
+        return false;
+      }
+    } else {
+      localStorage.setItem('gameLayer', 'l1');
+      setGameLayer('l1');
+      setL2Account(null);
+      setL2Status(null);
+      addToast('Returned to L1 Privacy Mode.', 'info');
+    }
+
+    await Promise.all([
+      refreshPlots(),
+      refreshWallet(),
+      nextLayer === 'l2' ? refreshL2Status() : refreshNetwork()
+    ]);
+    return true;
+  };
+  const layerSwitchRef = useRef(switchGameLayer);
+  layerSwitchRef.current = switchGameLayer;
+
+  useEffect(() => {
+    if (!L2_EXPERIMENT_ENABLED || gameLayer !== 'l2' || !user?.token) return;
+    let cancelled = false;
+    requestApiJson('/api/l2/account', {
+      headers: { Authorization: `Bearer ${user.token}` }
+    }).then(account => {
+      if (!cancelled) setL2Account(account);
+    }).catch(error => {
+      if (cancelled) return;
+      localStorage.setItem('gameLayer', 'l1');
+      setGameLayer('l1');
+      setL2Account(null);
+      addToast(error.message || 'L2 node unavailable; restored L1 Privacy Mode.', 'error');
+    });
+    return () => { cancelled = true; };
+  }, [gameLayer, user?.token]);
+
+  useEffect(() => {
+    if (!L2_EXPERIMENT_ENABLED || gameLayer !== 'l2' || !user?.token) return undefined;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const status = await requestApiJson('/api/l2/status');
+        if (!cancelled) setL2Status(status);
+      } catch (error) {
+        if (!cancelled) console.warn('Failed to fetch L2 status:', error.message);
+      }
+    };
+    const refreshAccount = async () => {
+      try {
+        const account = await requestApiJson('/api/l2/account', {
+          headers: { Authorization: `Bearer ${user.token}` }
+        });
+        if (!cancelled) setL2Account(account);
+      } catch (error) {
+        if (!cancelled) console.warn('Failed to fetch L2 account:', error.message);
+      }
+    };
+    refresh();
+    refreshAccount();
+    const interval = setInterval(refresh, 1000);
+    const accountInterval = setInterval(refreshAccount, 7000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      clearInterval(accountInterval);
+    };
+  }, [gameLayer, user?.token]);
+
+  useEffect(() => {
+    const handleLayerChange = event => {
+      if (event.detail === 'l1' || event.detail === 'l2') {
+        layerSwitchRef.current(event.detail);
+      }
+    };
+    window.addEventListener('game-layer-changed', handleLayerChange);
+    return () => window.removeEventListener('game-layer-changed', handleLayerChange);
+  }, []);
 
   // Fetch current user's account and deeds
   const fetchAccount = async (username) => {
@@ -457,6 +574,11 @@ const register = async (username, password) => {
         walletActivity,
         walletActivityError,
         network,
+        gameLayer,
+        l2Account,
+        l2Status,
+        switchGameLayer,
+        l2ExperimentEnabled: L2_EXPERIMENT_ENABLED,
         loading,
         refreshPlots,
         refreshWallet,

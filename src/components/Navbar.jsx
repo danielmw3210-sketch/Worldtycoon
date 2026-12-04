@@ -1,5 +1,6 @@
 import React from 'react';
 import { useGame } from '../context/GameContext';
+import { formatAtomicAmount } from '../utils/atomicAmount.js';
 import { 
   Pickaxe, 
   CreditCard, 
@@ -32,7 +33,11 @@ export default function Navbar() {
     plots,
     refreshPlots,
     refreshWallet,
-    addToast
+    addToast,
+    gameLayer,
+    l2Account,
+    switchGameLayer,
+    l2ExperimentEnabled
   } = useGame();
   const [collectingAll, setCollectingAll] = React.useState(false);
 
@@ -53,31 +58,62 @@ export default function Navbar() {
               <span className="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-orange-950/80 border border-orange-600/50 text-orange-400 font-mono">
                 Numista XMR Fork
               </span>
+              {l2ExperimentEnabled && (
+                <div className="flex items-center gap-1 rounded-full border border-slate-700 bg-[#161d2a] p-0.5 text-[10px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => switchGameLayer(gameLayer === 'l1' ? 'l2' : 'l1')}
+                    aria-label={`Switch from ${gameLayer === 'l1' ? 'L1 Privacy Mode' : 'L2 Fast Solana Mode'}`}
+                    className={`rounded-full px-2.5 py-1 transition-colors ${
+                      gameLayer === 'l2'
+                        ? 'bg-cyan-500/20 text-cyan-200'
+                        : 'bg-amber-500/20 text-amber-200'
+                    }`}
+                  >
+                    {gameLayer === 'l2' ? '⚡ L2 Fast Solana Mode' : '🛡️ L1 Privacy Mode'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal('l2_hub')}
+                    className="rounded-full px-2 py-1 text-slate-300 hover:bg-slate-700"
+                  >
+                    Solana L2 Hub
+                  </button>
+                </div>
+              )}
             </div>
             
             {/* Blockchain Node Sync Status Pill */}
             <div className="flex items-center space-x-3 text-xs text-slate-400 font-mono mt-0.5">
               <button
-                onClick={() => setActiveModal('sync_settings')}
+                onClick={() => setActiveModal(gameLayer === 'l2' ? 'l2_hub' : 'sync_settings')}
                 className="flex items-center hover:text-cyan-400 transition-colors"
-                title="Click to view online blockchain synchronization"
+                title={gameLayer === 'l2' ? 'View experimental L2 status' : 'Click to view online blockchain synchronization'}
               >
                 <Radio className="w-3 h-3 mr-1 text-cyan-400 animate-pulse" />
-                <span className={network.online ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>{network.online ? `Block #${network.height ?? '—'}` : 'Node offline'}</span>
-              </button>
-              <span className="text-slate-600">|</span>
-              <span
-                className="text-amber-400 flex items-center"
-                title={network.crownEstateFund?.error || 'Live balance from the Crown Estate watch-only wallet'}
-              >
-                <Landmark className="w-3 h-3 mr-1" />
-                Crown Estate Fund: {network.crownEstateFund?.available
-                  ? `${Number(network.crownEstateFund.balance).toFixed(4)} NUM`
-                  : 'unavailable'}
-                <span className="ml-1 text-[10px] text-slate-400">
-                  +{(network.crownEstateBlockReward ?? 0.0005).toFixed(4)}/block
+                <span className={gameLayer === 'l2'
+                  ? 'text-cyan-300 font-semibold'
+                  : network.online ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                  {gameLayer === 'l2'
+                    ? l2Status ? `L2 Slot #${l2Status.slot}` : 'L2 node offline'
+                    : network.online ? `Block #${network.height ?? '—'}` : 'Node offline'}
                 </span>
-              </span>
+              </button>
+              {gameLayer === 'l1' && <span className="text-slate-600">|</span>}
+              {gameLayer === 'l1' && (
+                <span
+                  className="text-amber-400 flex items-center"
+                  title={network.crownEstateFund?.error || 'Live balance from the Crown Estate watch-only wallet'}
+                >
+                  <Landmark className="w-3 h-3 mr-1" />
+                  Crown Estate Fund: {network.crownEstateFund?.available
+                    ? `${Number(network.crownEstateFund.balance).toFixed(4)} NUM`
+                    : 'unavailable'}
+                  <span className="ml-1 text-[10px] text-slate-400">
+                    +{(network.crownEstateBlockReward ?? 0.0005).toFixed(4)}/block
+                  </span>
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -209,18 +245,29 @@ export default function Navbar() {
           {user ? (
             <div className="flex items-center space-x-2 bg-[#161d2a] border border-slate-800 px-3 py-1.5 rounded-xl shadow-inner">
               <button
-                onClick={() => setActiveModal('wallet_details')}
+                onClick={() => setActiveModal(gameLayer === 'l2' ? 'l2_hub' : 'wallet_details')}
                 className="text-right hover:opacity-80 transition-opacity"
-                title="Click to view private wallet & transfer funds"
+                title={gameLayer === 'l2' ? 'Transparent L2 account' : 'Click to view private wallet & transfer funds'}
               >
                 <div className="text-xs text-orange-400 font-mono flex items-center justify-end space-x-1 font-bold">
-                  <span>Wallet · @{user.username}</span>
+                  <span>{gameLayer === 'l2'
+                    ? `${l2Account?.address ? `${l2Account.address.slice(0, 12)}…` : 'L2 account'}`
+                    : `Wallet · @${user.username}`}</span>
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
                 </div>
                 <div className="text-sm font-bold font-mono text-white flex items-center space-x-1">
-                  <span>{wallet.balance.toFixed(2)}</span>
-                  <span className="text-[11px] text-orange-400 font-normal">NUM</span>
+                  <span>{gameLayer === 'l2'
+                    ? formatAtomicAmount(l2Account?.balanceAtomic || '0')
+                    : wallet.balance.toFixed(2)}</span>
+                  <span className={`text-[11px] font-normal ${gameLayer === 'l2' ? 'text-cyan-300' : 'text-orange-400'}`}>
+                    {gameLayer === 'l2' ? 'L2-NUM' : 'NUM'}
+                  </span>
                 </div>
+                {gameLayer === 'l2' && l2Account?.tokens?.length > 0 && (
+                  <div className="text-[9px] text-slate-400">
+                    {l2Account.tokens.map(token => `${formatAtomicAmount(token.amount)} ${token.mint}`).join(' · ')}
+                  </div>
+                )}
               </button>
               {user.title && <button type="button" onClick={() => setActiveModal('peerage')} className="text-xs text-amber-300 hover:text-amber-200">{user.title.split(' / ')[0]}</button>}
               

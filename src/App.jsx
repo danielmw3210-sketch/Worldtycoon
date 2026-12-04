@@ -29,6 +29,7 @@ import DesktopMiningPanel from './components/DesktopMiningPanel';
 import DesktopWalletPanel from './components/DesktopWalletPanel';
 import DesktopExplorerPanel from './components/DesktopExplorerPanel';
 import DiplomacyModal from './components/DiplomacyModal';
+import SolanaL2Hub from './components/SolanaL2Hub';
 
 export default function App() {
   const { user, activeModal, setActiveModal, loading } = useGame();
@@ -105,6 +106,7 @@ export default function App() {
         {activeModal === 'resources' && <ResourceManagementModal />}
         {activeModal === 'admin' && <AdminModal />}
         {activeModal === 'diplomacy' && <DiplomacyModal />}
+        {activeModal === 'l2_hub' && <SolanaL2Hub onClose={() => setActiveModal(null)} />}
       </div>
 
       {hasDesktopNode && (

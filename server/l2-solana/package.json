@@ -1,0 +1,12 @@
+{
+  "name": "numista-l2-solana",
+  "version": "0.1.0-experimental",
+  "private": true,
+  "type": "module",
+  "description": "Experimental Solana-style transparent L2 with hybrid GPU-PoW + PoS consensus and a privacy bridge to Numista L1",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test-solana-l2.mjs"
+  }
+}

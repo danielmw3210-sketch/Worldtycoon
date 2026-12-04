@@ -1,6 +1,7 @@
 const JSON_MEDIA_TYPE = /(?:application\/json|\+json)(?:\s*;|$)/i;
 const DEFAULT_GAME_SERVER_URL = 'https://me.tail6f9a35.ts.net:10000';
 const installedMarker = Symbol.for('worldtycoon.apiClient.installed');
+export const L2_EXPERIMENT_ENABLED = import.meta.env?.VITE_ENABLE_L2_EXPERIMENT === 'true';
 
 function isApiRequest(input, pageOrigin) {
   const rawUrl = typeof input === 'string' ? input : input.url;
@@ -62,10 +63,18 @@ export function createApiFetch({ fetchImpl, apiBaseUrl, pageOrigin }) {
     const rawUrl = typeof input === 'string' ? input : input.url;
     const requestUrl = new URL(rawUrl, pageOrigin || baseUrl);
     const targetUrl = new URL(`${requestUrl.pathname}${requestUrl.search}${requestUrl.hash}`, baseUrl);
+    const requestHeaders = init?.headers ||
+      (typeof Request !== 'undefined' && input instanceof Request ? input.headers : undefined);
+    const headers = new Headers(requestHeaders);
+    if (L2_EXPERIMENT_ENABLED && globalThis.window?.localStorage?.getItem('gameLayer') === 'l2' &&
+        !requestUrl.pathname.startsWith('/api/auth/') && requestUrl.pathname !== '/api/auth/me' &&
+        !requestUrl.pathname.startsWith('/api/l2/')) {
+      headers.set('X-Game-Layer', 'l2');
+    }
 
     let response;
     try {
-      response = await fetchImpl(targetUrl.href, init);
+      response = await fetchImpl(targetUrl.href, { ...init, headers });
     } catch {
       throw new Error(`Unable to reach the Worldtycoon API at ${baseUrl}. Check your connection and server configuration.`);
     }

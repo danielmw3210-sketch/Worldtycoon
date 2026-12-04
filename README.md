@@ -22,7 +22,7 @@ Numista transactions.
 | Worldtycoon game | Mainnet-aware backend and wallet integration are implemented. The server verifies configured network identity, sync status, issuer/treasury settings, and NUM asset metadata before enabling chain-backed operations. |
 | All-in-One app | Electron node, wallet, mining, and GPU-sidecar integrations and tests are in the repository. The Windows packaging script downloads and verifies pinned Numista binaries; this README does not claim a native Windows installer runtime test. |
 | GPU sidecar | SHA-256 Stratum and Crown Coin flows are implemented as game-side rewards. The GPU blocks are not Numista L1 blocks. |
-| Solana-style L2 | Design proposal only in this branch. No L2 runtime, UI flag/API routing, validator, bridge, L2 testnet launcher, or L2 test runner is present. |
+| Solana-style L2 | Experimental upstream runtime, opt-in explorer hub, authenticated account registration, and read-only proxy are present. Worldtycoon gameplay parity and interactive staking/bridge flows are not implemented; unsupported L2 gameplay requests fail closed. |
 
 For the upstream release and operational gates, see the [Numista release
 notes](https://github.com/danielmw3210-sketch/numstacoin/releases/tag/v1.0.0-mainnet),
@@ -127,83 +127,51 @@ mainnet selector before packaging. The app binds daemon RPC to loopback
 `48081`; its bundled wallet RPC uses loopback `48084`. Do not expose either
 service publicly.
 
-## 🧪 Experimental Testnet: Solana-Style Layer-2 (Fast Mode) & L1 Privacy Bridge
+## Experimental Solana-style Layer 2
 
-> **Design specification only; not implemented or available to run.** The
-> `server/l2-solana/` directory, `docs/PROTOCOL_SPEC_V2.md`,
-> `docs/hardfork-v2-l1-protocol.patch`, `scripts/start-l2-testnet.sh`, and
-> `HANDOFF_TO_GAME_AGENT.md` were not present in the inspected Worldtycoon
-> checkout. No L2 behavior, port, or command below should be treated as
-> operational.
+The experimental Node.js runtime from the Numista L2 branch is in
+`server/l2-solana/`. It provides an isolated L2 SQLite state, one-second slots,
+L2-NUM, PoS/PoW consensus, NFTs, and bridge logic. By default it uses an
+in-process mock L1; that does not make deposits, withdrawals, or L1 anchoring
+real. L2 activity is transparent and does not inherit L1 stealth-address or
+RingCT privacy.
 
-### Dual-layer modes
+The opt-in frontend flag is `VITE_ENABLE_L2_EXPERIMENT=true`. The navigation
+switcher and **Solana L2 Hub** are hidden otherwise. The Worldtycoon server
+proxies selected read-only L2 endpoints and registers a deterministic
+`numL2_...` address for each signed-in player using `L2_PLAYER_SECRET`.
+Changing `X-Game-Layer: l2` on an unsupported gameplay API returns HTTP 501
+instead of falling through to L1. Plots, settlements, resources, crafting,
+markets, guilds, wars, and Worldtycoon coin minting have not yet been migrated
+to server-side L2 validation and patches. Staking, bridge, and NFT hub views
+are monitoring/read-only; they do not submit those transactions.
 
-The proposed UI would let a player choose between:
+### Run the isolated L2 experiment
 
-| Mode | Proposed behavior |
-| --- | --- |
-| **L1 Privacy Mode** | Numista's private L1 transaction model, using stealth addresses and RingCT. |
-| **L2 Fast Solana Mode** | An isolated, transparent `numL2_...` account system with approximately one-second slots. Full parity for plots, settlements, economy, equipment, guilds, wars, marketplace, and NFTs is a target, not a current capability. |
+Use Node.js `22.13+`. In `.env`, set:
 
-The proposed frontend opt-in is `VITE_ENABLE_L2_EXPERIMENT=true`. L2 API calls
-would be routed using `X-Game-Layer: l2`. Neither the UI flag nor this API
-header routing is implemented in this checkout. L2 account activity would be
-transparent and would not inherit L1 stealth-address or RingCT privacy.
+```dotenv
+VITE_ENABLE_L2_EXPERIMENT=true
+L2_RPC_URL=http://127.0.0.1:58899
+L2_PLAYER_SECRET=<private random secret of at least 32 characters>
+```
 
-### Proposed programs and tokenomics
+Generate and store a unique secret privately (for example,
+`openssl rand -hex 32`). Start the L2 runtime, then Worldtycoon and Vite in
+separate terminals:
 
-| Program | Proposed responsibility |
-| --- | --- |
-| `SystemProgram` | L2 accounts and native L2-NUM transfers. |
-| `TokenProgram` | `L2-NUM`, `sNUM`, and `gNUM` balances and transfers. |
-| `MetaplexNftProgram` | Programmable collections, metadata URIs, on-chain coin/item attributes, and 10% creator royalties on L2 swaps. |
-| `WorldtycoonGameProgram` | L2 game state for plots, economy, guilds, wars, marketplace, and assets. |
+```sh
+npm run l2:start
+npm run server
+npm run dev
+```
 
-The proposal specifies one-second slots and a 10 L2-NUM genesis-admin reward
-per block. It also requires a strict L1-backed withdrawal cap so unbacked L2
-issuance cannot drain L1 liquidity. These programs, rewards, and cap are not
-implemented or audited.
-
-### Proposed hybrid consensus and bridge
-
-- **Proof of Stake:** Validators would stake L2-NUM through
-  `stake_deposit`, `stake_delegate`, and `stake_unstake` to participate in slot
-  finalization.
-- **GPU checkpoint provers:** A proposed SHA-256 Stratum endpoint,
-  `stratum+tcp://<host>:3335`, would seal epoch checkpoints and award L2-NUM
-  and Proof-of-GPU-Work Numista NFT drops.
-- **L1 to L2 deposits:** The design calls for shielded Numista deposits using
-  payment-ID integrated addresses, then transparent L2 credits after
-  verification.
-- **L2 to L1 withdrawals:** The design calls for transparent L2 withdrawal
-  requests paid to an L1 stealth address and constrained by verified L1
-  backing.
-- **State anchoring:** Periodic L2 Merkle state roots would be anchored to L1
-  under a proposed Hardfork v2 protocol change.
-
-No staking runtime, port-3335 listener, deposit/withdrawal bridge, Merkle
-anchoring service, or Hardfork v2 patch was found in the inspected repositories.
-
-### Proposed isolated testnet ports and commands
-
-The following is a **proposed allocation only**; these ports are not started by
-the current code:
-
-| Proposed service | Port |
-| --- | ---: |
-| L1 fork testnet P2P | `58080` |
-| L1 fork daemon RPC | `58081` |
-| L1 fork ZMQ | `58082` |
-| L1 fork wallet RPC | `58083` |
-| L2 RPC / WebSocket | `58899` |
-| L2 GPU Stratum | `3335` |
-
-The proposal keeps testnet ports separate from the Numista mainnet profile
-(`48080` P2P, `48081` daemon RPC, `48082` ZMQ) and the existing game GPU
-sidecar (`3334`). The previously suggested launch/test commands
-`scripts/start-l2-testnet.sh` and
-`node server/l2-solana/test-solana-l2.mjs` cannot run until those files and the
-L2 runtime are implemented.
+The runtime defaults to RPC/REST/WebSocket on loopback `127.0.0.1:58899` and
+GPU-prover Stratum on `0.0.0.0:3335`; firewall the Stratum port if it is not
+intended to be reachable. Its data and keys are stored under
+`server/l2-solana/data/`. Do not point L1 settings at production ports
+`48080`–`48083`, or run L2 against production L1 data. Run the isolated L2
+suite with `npm run l2:test`.
 
 ## Quick start
 

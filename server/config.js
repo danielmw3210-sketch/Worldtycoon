@@ -141,6 +141,13 @@ export const CONFIG = {
     }
   },
 
+  GPU_STRATUM: {
+    PORT: Number(process.env.GPU_STRATUM_PORT || 3334),
+    ENABLED: process.env.GPU_STRATUM_ENABLED !== '0',
+    TARGET_BLOCK_SECONDS: Number(process.env.GPU_STRATUM_TARGET_BLOCK_SECONDS || 600),
+    INITIAL_BLOCK_DIFFICULTY: Number(process.env.GPU_STRATUM_BLOCK_DIFFICULTY || 100000)
+  },
+
   GUILDS: {
     FOUNDING_FEE_NUM: Math.max(0, Number(process.env.NUMISTA_GUILD_FOUNDING_FEE_NUM) || 25)
   },

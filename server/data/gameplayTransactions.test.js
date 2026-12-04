@@ -19,6 +19,7 @@ process.env.NUMISTA_METADATA_DIR = path.join(tempDir, 'metadata');
 
 const [
   { EconomyMethods },
+  { MarketplaceMethods },
   { SettlementMethods },
   { DiplomacyMethods },
   { mintQueue },
@@ -32,6 +33,7 @@ const [
 ] =
   await Promise.all([
     import('./economyMethods.js'),
+    import('./marketplaceMethods.js'),
     import('./settlementMethods.js'),
     import('./diplomacyMethods.js'),
     import('../numista/mintQueue.js'),
@@ -533,7 +535,7 @@ test('atomic swap escrow commits both balance locks together and rolls back on f
   assert.equal(reopened.state, 'locked');
 });
 
-test('startup recovery expires interrupted swaps and releases their unique asset lock', () => {
+test('startup recovery expires interrupted swaps and releases their unique asset lock', async () => {
   const swapId = 'expired-test-auction';
   const auction = {
     id: swapId,
@@ -555,7 +557,150 @@ test('startup recovery expires interrupted swaps and releases their unique asset
     payload: { category: auction.category, assetRef: auction.assetRef }
   });
 
-  gameStore.recoverAtomicSwaps();
+  test('expired Crown Coin auction includes a compensated on-chain asset transfer', async () => {
+    const previousGetAssetBalance = chainAdapter.getAssetBalance;
+    const balance = { value: 0 };
+    chainAdapter.getAssetBalance = async () => balance.value;
+    chainLedger.state.balances.crown_treasury = { chainSettled: 100, pending: 0, locked: 0 };
+    const auction = {
+      id: 'expired-crown-auction',
+      category: 'Crown Coin',
+      assetRef: 'CROWN-AUCTION-1',
+      seller: 'audit-counterparty',
+      currentBid: 25,
+      highestBidder: 'audit-newcomer',
+      endsAt: new Date(Date.now() - 1000).toISOString(),
+      status: 'active'
+    };
+    const coin = {
+      serial: auction.assetRef,
+      assetId: 'a'.repeat(64),
+      owner: auction.seller,
+      status: 'owned'
+    };
+    const fixture = makeFixture(EconomyMethods, MarketplaceMethods);
+    Object.assign(fixture, {
+      auctions: [auction],
+      mintLedger: [coin],
+      _registrationSteps: () => [],
+      _runAtomicDbTransaction: callback => callback(),
+      _recordAtomicSwapJob() {},
+      _auctionSwapId: item => item.id
+    });
+
+    try {
+      await fixture.sweepExpiredAuctions();
+      assert.equal(auction.status, 'refund_pending');
+      assert.match(auction.settlementError, /no longer held/);
+      const refundJob = mintQueue.getJob(auction.settlementJobId);
+      assert.equal(refundJob.type, 'auction_refund');
+      assert.equal(refundJob.snapshot.amount, 25);
+
+      const settlementAuction = {
+        ...auction,
+        id: 'expired-crown-auction-with-coin',
+        assetRef: 'CROWN-AUCTION-2',
+        status: 'active',
+        settlementJobId: null
+      };
+      const settlementCoin = { ...coin, serial: settlementAuction.assetRef };
+      fixture.auctions.push(settlementAuction);
+      fixture.mintLedger.push(settlementCoin);
+      balance.value = 1;
+      await fixture.sweepExpiredAuctions();
+      const job = mintQueue.getJob(settlementAuction.settlementJobId);
+      const transfer = job.steps.find(step => step.key === 'asset_transfer');
+      assert.deepEqual(transfer.operation, {
+        accountIndex: 0,
+        kind: 'transfer',
+        assetId: settlementCoin.assetId,
+        assetType: 'collectible',
+        from: auction.seller,
+        to: auction.highestBidder,
+        amountUnits: 1
+      });
+      assert.deepEqual(transfer.compensate, {
+        accountIndex: 0,
+        kind: 'transfer',
+        assetId: settlementCoin.assetId,
+        assetType: 'collectible',
+        from: auction.highestBidder,
+        to: auction.seller,
+        amountUnits: 1
+      });
+    } finally {
+      chainAdapter.getAssetBalance = previousGetAssetBalance;
+      mintQueue.jobs = [];
+      mintQueue.history = [];
+      mintQueue._saveNow();
+    }
+  });
+
+  test('GPU Crown Coin records are retained beyond the former 500-entry cap', () => {
+    const previousLedger = gameStore.mintLedger;
+    gameStore.mintLedger = Array.from({ length: 500 }, (_, index) => ({ serial: `older-${index}` }));
+    gameStore._onJobConfirmed({
+      id: 'retention-test-job',
+      type: 'gpu_crown_mint',
+      createdAt: new Date().toISOString(),
+      steps: [],
+      snapshot: { coin: { serial: 'newest-crown-coin', status: 'pending_mint' } }
+    });
+    assert.equal(gameStore.mintLedger.length, 501);
+    assert.ok(gameStore.mintLedger.some(coin => coin.serial === 'older-499'));
+    assert.ok(gameStore.mintLedger.some(coin => coin.serial === 'newest-crown-coin'));
+    gameStore.mintLedger = previousLedger;
+  });
+
+  test('legacy confirmed Crown Coin melts adopt prior credits without crediting twice', () => {
+    const username = 'audit-legacy-melt';
+    const jobId = 'audit-legacy-melt-job';
+    chainLedger.state.peggedBalances ||= {};
+    chainLedger.state.peggedBalances[username] = { sNUM: 3, gNUM: 0 };
+    chainLedger.save();
+
+    chainLedger.adoptPreCreditedCrownCoinMelt(jobId, 'legacy-melt-coin', username, 'sNUM', 5);
+    chainLedger.creditCrownCoinMelt(jobId, 'legacy-melt-coin', username, 'sNUM', 5);
+
+    assert.deepEqual(chainLedger.getPeggedBalance(username), { sNUM: 3, gNUM: 0 });
+    assert.equal(chainLedger.getCrownBridgeTransaction(jobId).state, 'credited');
+  });
+
+  test('war surrender records the surrendering party and waits for pending battles', () => {
+    const fixture = makeFixture(DiplomacyMethods);
+    fixture.wars = [{
+      id: 'pending-battle-war',
+      status: 'ACTIVE',
+      attacker: { type: 'player', id: 'audit-newcomer', key: 'player:audit-newcomer' },
+      defender: { type: 'player', id: 'audit-counterparty', key: 'player:audit-counterparty' }
+    }];
+    const battle = {
+      id: 'pending-battle-job',
+      type: 'battle_settlement',
+      status: 'confirming',
+      snapshot: { report: {
+        battleId: 'pending-battle',
+        attacker: 'audit-newcomer',
+        defender: 'audit-counterparty',
+        attackerPartyKey: 'player:audit-newcomer',
+        defenderPartyKey: 'player:audit-counterparty'
+      } }
+    };
+    mintQueue.jobs.push(battle);
+    const originalPartyLookup = fixture._partyForMember;
+    fixture._partyForMember = () => ({ key: 'changed-party' });
+    assert.throws(() =>
+      fixture.resolveWar('audit-counterparty', fixture.wars[0].id, 'surrender'),
+    /pending battle reports/);
+    fixture._partyForMember = originalPartyLookup;
+
+    mintQueue.jobs = mintQueue.jobs.filter(job => job !== battle);
+    const resolved = fixture.resolveWar('audit-counterparty', fixture.wars[0].id, 'surrender');
+    assert.equal(resolved.surrenderedParty, 'player:audit-counterparty');
+    assert.equal(resolved.winner, 'player:audit-newcomer');
+  });
+
+  await gameStore.recoverAtomicSwaps();
   assert.equal(gameStore.chainActivity.getAtomicSwap(swapId).state, 'expired');
   assert.equal(auction.status, 'expired');
 
@@ -603,7 +748,7 @@ test('startup recovery expires interrupted swaps and releases their unique asset
     payload: { category: pendingAuction.category, assetRef: pendingAuction.assetRef, bidAmount: 25 },
     confirmBuyer: false
   });
-  gameStore.recoverAtomicSwaps();
+  await gameStore.recoverAtomicSwaps();
   assert.equal(pendingAuction.pendingBidJobId, pendingBid.id);
   assert.equal(gameStore.chainActivity.getAtomicSwap(pendingAuction.id).state, 'locked');
 

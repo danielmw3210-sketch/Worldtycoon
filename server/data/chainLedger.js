@@ -35,6 +35,8 @@ class ChainLedger {
     this.state = {
       bootstrapped: false,
       balances: {},
+      peggedBalances: {},
+      bridgeTransactions: {},
       usernames: {},
       nativeDepositTxs: {},
       txs: []
@@ -58,6 +60,21 @@ class ChainLedger {
       pending REAL NOT NULL,
       locked REAL NOT NULL,
       updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS pegged_balances (
+      username TEXT PRIMARY KEY,
+      silver_units INTEGER NOT NULL DEFAULT 0,
+      gold_units INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS crown_bridge_transactions (
+      job_id TEXT PRIMARY KEY,
+      serial TEXT NOT NULL,
+      username TEXT NOT NULL,
+      asset TEXT NOT NULL CHECK (asset IN ('sNUM', 'gNUM')),
+      amount_units INTEGER NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('reserved', 'completed', 'refunded', 'credited')),
+      updated_at TEXT NOT NULL
     )`);
     const rows = database.prepare('SELECT username, chain_settled FROM chain_balances').all();
     if (!rows.length) {
@@ -68,23 +85,42 @@ class ChainLedger {
       for (const [username, balance] of Object.entries(this.state.balances)) {
         insert.run(username, Number(balance.chainSettled) || 0, 0, 0, timestamp);
       }
-      return;
+    } else {
+      const insert = database.prepare(
+        'INSERT OR IGNORE INTO chain_balances (username, chain_settled, pending, locked, updated_at) VALUES (?, ?, 0, 0, ?)'
+      );
+      const timestamp = new Date().toISOString();
+      for (const [username, balance] of Object.entries(this.state.balances)) {
+        insert.run(username, Number(balance.chainSettled) || 0, timestamp);
+      }
+      database.exec('UPDATE chain_balances SET pending = 0, locked = 0');
+      const persistedRows = database.prepare('SELECT username, chain_settled FROM chain_balances').all();
+      for (const row of persistedRows) {
+        this.state.balances[row.username] = {
+          chainSettled: normalizeNum(Number(row.chain_settled) || 0),
+          pending: 0,
+          locked: 0
+        };
+      }
     }
-
-    const insert = database.prepare(
-      'INSERT OR IGNORE INTO chain_balances (username, chain_settled, pending, locked, updated_at) VALUES (?, ?, 0, 0, ?)'
-    );
-    const timestamp = new Date().toISOString();
-    for (const [username, balance] of Object.entries(this.state.balances)) {
-      insert.run(username, Number(balance.chainSettled) || 0, timestamp);
+    const peggedRows = database.prepare('SELECT username, silver_units, gold_units FROM pegged_balances').all();
+    for (const row of peggedRows) {
+      this.state.peggedBalances[row.username] = {
+        sNUM: Number(row.silver_units) / 1000,
+        gNUM: Number(row.gold_units) / 1000
+      };
+      userManager.setPeggedBalances(row.username, this.state.peggedBalances[row.username]);
     }
-    database.exec('UPDATE chain_balances SET pending = 0, locked = 0');
-    const persistedRows = database.prepare('SELECT username, chain_settled FROM chain_balances').all();
-    for (const row of persistedRows) {
-      this.state.balances[row.username] = {
-        chainSettled: normalizeNum(Number(row.chain_settled) || 0),
-        pending: 0,
-        locked: 0
+    this.state.bridgeTransactions = {};
+    for (const row of database.prepare('SELECT * FROM crown_bridge_transactions').all()) {
+      this.state.bridgeTransactions[row.job_id] = {
+        jobId: row.job_id,
+        serial: row.serial,
+        username: row.username,
+        asset: row.asset,
+        amount: Number(row.amount_units) / 1000,
+        state: row.state,
+        updatedAt: row.updated_at
       };
     }
   }
@@ -139,11 +175,18 @@ class ChainLedger {
       this.state = {
         bootstrapped: !!raw.bootstrapped,
         balances,
+        peggedBalances: raw.peggedBalances && typeof raw.peggedBalances === 'object' ? raw.peggedBalances : {},
+        bridgeTransactions: raw.bridgeTransactions && typeof raw.bridgeTransactions === 'object' ? raw.bridgeTransactions : {},
         usernames: raw.usernames || {},
         nativeDepositTxs: raw.nativeDepositTxs || {},
         lastTreasuryHeight: Number(raw.lastTreasuryHeight) || 0,
         txs: Array.isArray(raw.txs) ? raw.txs : []
       };
+      for (const [username, balance] of Object.entries(this.state.peggedBalances)) {
+        balance.sNUM = Math.max(0, Math.round(Number(balance.sNUM) * 1000) / 1000);
+        balance.gNUM = Math.max(0, Math.round(Number(balance.gNUM) * 1000) / 1000);
+        userManager.setPeggedBalances(username, balance);
+      }
     } catch (err) {
       console.warn('[ledger] Could not load ledger:', err.message);
     }
@@ -151,6 +194,7 @@ class ChainLedger {
 
   save() {
     try {
+      this.state.peggedBalances ||= {};
       if (this.database) {
         const put = this.database.prepare(
           `INSERT INTO chain_balances (username, chain_settled, pending, locked, updated_at)
@@ -164,6 +208,17 @@ class ChainLedger {
         const timestamp = new Date().toISOString();
         for (const [username, balance] of Object.entries(this.state.balances)) {
           put.run(username, balance.chainSettled, balance.pending, balance.locked, timestamp);
+        }
+        const putPegged = this.database.prepare(
+          `INSERT INTO pegged_balances (username, silver_units, gold_units, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(username) DO UPDATE SET
+             silver_units = excluded.silver_units,
+             gold_units = excluded.gold_units,
+             updated_at = excluded.updated_at`
+        );
+        for (const [username, balance] of Object.entries(this.state.peggedBalances)) {
+          putPegged.run(username, Math.round(balance.sNUM * 1000), Math.round(balance.gNUM * 1000), timestamp);
         }
       }
       if (this.inDatabaseTransaction) return;
@@ -181,8 +236,10 @@ class ChainLedger {
         savedAt: new Date().toISOString(),
         ...this.state
       }), 'utf8');
+      return true;
     } catch (err) {
       console.warn('[ledger] Could not save ledger:', err.message);
+      return false;
     }
   }
 
@@ -212,6 +269,286 @@ class ChainLedger {
       available: settled,
       total: round(settled + rec.pending)
     };
+  }
+
+  getPeggedBalance(username) {
+    const key = String(username || '').trim().toLowerCase();
+    const balance = this.state.peggedBalances[key] || { sNUM: 0, gNUM: 0 };
+    return { sNUM: Number(balance.sNUM) || 0, gNUM: Number(balance.gNUM) || 0 };
+  }
+
+  getPeggedSupply() {
+    return Object.values(this.state.peggedBalances).reduce((total, balance) => ({
+      sNUM: total.sNUM + (Number(balance.sNUM) || 0),
+      gNUM: total.gNUM + (Number(balance.gNUM) || 0)
+    }), { sNUM: 0, gNUM: 0 });
+  }
+
+  creditPegged(username, asset, amount) {
+    return this._movePegged(username, asset, amount, 1);
+  }
+
+  debitPegged(username, asset, amount) {
+    return this._movePegged(username, asset, amount, -1);
+  }
+
+  transferPegged(from, to, asset, amount) {
+    const sender = String(from || '').trim().toLowerCase();
+    const recipient = String(to || '').trim().toLowerCase();
+    if (!sender || !recipient || sender === recipient) throw new Error('Choose a different valid recipient');
+    const value = this._validatePegged(asset, amount);
+    const senderBalance = this.state.peggedBalances[sender] || { sNUM: 0, gNUM: 0 };
+    if (Number(senderBalance[asset]) < value) throw new Error(`Insufficient ${asset} balance`);
+    const before = structuredClone(this.state.peggedBalances);
+    this.state.peggedBalances[sender] = { ...senderBalance, [asset]: Math.round((senderBalance[asset] - value) * 1000) / 1000 };
+    const recipientBalance = this.state.peggedBalances[recipient] || { sNUM: 0, gNUM: 0 };
+    this.state.peggedBalances[recipient] = { ...recipientBalance, [asset]: Math.round(((Number(recipientBalance[asset]) || 0) + value) * 1000) / 1000 };
+    try {
+      this._savePegged([sender, recipient]);
+    } catch (err) {
+      this.state.peggedBalances = before;
+      throw err;
+    }
+    return { from: sender, to: recipient, asset, amount: value };
+  }
+
+  _validatePegged(asset, amount) {
+    if (!['sNUM', 'gNUM'].includes(asset)) throw new Error('Asset must be sNUM or gNUM');
+    const value = Number(amount);
+    if (!Number.isFinite(value) || value <= 0 || Math.abs(value * 1000 - Math.round(value * 1000)) > 1e-8) {
+      throw new Error('Amount must be positive and use at most three decimal places');
+    }
+    return Math.round(value * 1000) / 1000;
+  }
+
+  _movePegged(username, asset, amount, direction) {
+    const key = String(username || '').trim().toLowerCase();
+    if (!key) throw new Error('Username is required');
+    const value = this._validatePegged(asset, amount);
+    const balance = this.state.peggedBalances[key] || { sNUM: 0, gNUM: 0 };
+    const next = Math.round(((Number(balance[asset]) || 0) + direction * value) * 1000) / 1000;
+    if (next < 0) throw new Error(`Insufficient ${asset} balance`);
+    const before = this.state.peggedBalances[key];
+    this.state.peggedBalances[key] = { ...balance, [asset]: next };
+    try {
+      this._savePegged([key]);
+    } catch (err) {
+      if (before) this.state.peggedBalances[key] = before;
+      else delete this.state.peggedBalances[key];
+      throw err;
+    }
+    return this.getPeggedBalance(key);
+  }
+
+  _savePegged(usernames) {
+    if (this.database) {
+      this.database.exec('BEGIN IMMEDIATE');
+      try {
+        const put = this.database.prepare(
+          `INSERT INTO pegged_balances (username, silver_units, gold_units, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(username) DO UPDATE SET
+             silver_units = excluded.silver_units,
+             gold_units = excluded.gold_units,
+             updated_at = excluded.updated_at`
+        );
+        const updatedAt = new Date().toISOString();
+        for (const username of usernames) {
+          const balance = this.state.peggedBalances[username] || { sNUM: 0, gNUM: 0 };
+          put.run(username, Math.round(balance.sNUM * 1000), Math.round(balance.gNUM * 1000), updatedAt);
+        }
+        this.database.exec('COMMIT');
+      } catch (err) {
+        this.database.exec('ROLLBACK');
+        throw err;
+      }
+    }
+    this.saveToFile();
+    for (const username of usernames) {
+      userManager.setPeggedBalances(username, this.state.peggedBalances[username] || { sNUM: 0, gNUM: 0 });
+    }
+  }
+
+  getCrownBridgeTransaction(jobId) {
+    const id = String(jobId || '');
+    if (!id) return null;
+    if (this.database) {
+      const row = this.database.prepare('SELECT * FROM crown_bridge_transactions WHERE job_id = ?').get(id);
+      if (!row) return null;
+      return {
+        jobId: row.job_id,
+        serial: row.serial,
+        username: row.username,
+        asset: row.asset,
+        amount: Number(row.amount_units) / 1000,
+        state: row.state,
+        updatedAt: row.updated_at
+      };
+    }
+    return this.state.bridgeTransactions?.[id] || null;
+  }
+
+  _applyCrownBridgeTransaction({ jobId, serial, username, asset, amount, nextState, balanceDelta }) {
+    const id = String(jobId || '');
+    const key = String(username || '').trim().toLowerCase();
+    const value = this._validatePegged(asset, amount);
+    if (!id || !serial || !key) throw new Error('Invalid Crown Coin bridge transaction');
+    const amountUnits = Math.round(value * 1000);
+    const now = new Date().toISOString();
+    let result;
+    let updatedPeggedBalance = null;
+
+    if (this.database) {
+      this.database.exec('BEGIN IMMEDIATE');
+      try {
+        const existing = this.database.prepare(
+          'SELECT * FROM crown_bridge_transactions WHERE job_id = ?'
+        ).get(id);
+        if (existing) {
+          result = {
+            jobId: existing.job_id,
+            serial: existing.serial,
+            username: existing.username,
+            asset: existing.asset,
+            amount: Number(existing.amount_units) / 1000,
+            state: existing.state,
+            updatedAt: existing.updated_at
+          };
+          if (existing.serial !== serial || existing.username !== key || existing.asset !== asset ||
+              Number(existing.amount_units) !== amountUnits) {
+            throw new Error('Crown Coin bridge job does not match its persisted transaction');
+          }
+          if (existing.state === nextState) {
+            this.database.exec('COMMIT');
+            return result;
+          }
+          if (['completed', 'refunded', 'credited'].includes(existing.state)) {
+            throw new Error(`Crown Coin bridge transaction is already ${existing.state}`);
+          }
+          if (existing.state !== 'reserved' || nextState === 'reserved' || nextState === 'credited') {
+            throw new Error(`Invalid Crown Coin bridge transition from ${existing.state} to ${nextState}`);
+          }
+        } else if (nextState !== 'reserved' && nextState !== 'credited' &&
+            !(balanceDelta === 0 && ['completed', 'refunded'].includes(nextState))) {
+          throw new Error('Crown Coin bridge reservation was not found');
+        }
+
+        if (balanceDelta) {
+          const row = this.database.prepare(
+            'SELECT silver_units, gold_units FROM pegged_balances WHERE username = ?'
+          ).get(key);
+          const currentUnits = Number(row?.[asset === 'sNUM' ? 'silver_units' : 'gold_units']) || 0;
+          const updatedUnits = currentUnits + balanceDelta * amountUnits;
+          if (updatedUnits < 0) throw new Error(`Insufficient ${asset} balance`);
+          const silverUnits = asset === 'sNUM' ? updatedUnits : Number(row?.silver_units) || 0;
+          const goldUnits = asset === 'gNUM' ? updatedUnits : Number(row?.gold_units) || 0;
+          this.database.prepare(
+            `INSERT INTO pegged_balances (username, silver_units, gold_units, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(username) DO UPDATE SET
+               silver_units = excluded.silver_units,
+               gold_units = excluded.gold_units,
+               updated_at = excluded.updated_at`
+          ).run(key, silverUnits, goldUnits, now);
+          updatedPeggedBalance = { sNUM: silverUnits / 1000, gNUM: goldUnits / 1000 };
+        }
+
+        if (!existing) {
+          this.database.prepare(
+            `INSERT INTO crown_bridge_transactions
+             (job_id, serial, username, asset, amount_units, state, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          ).run(id, serial, key, asset, amountUnits, nextState, now);
+        } else {
+          this.database.prepare(
+            'UPDATE crown_bridge_transactions SET state = ?, updated_at = ? WHERE job_id = ?'
+          ).run(nextState, now, id);
+        }
+        this.database.exec('COMMIT');
+        result = { jobId: id, serial, username: key, asset, amount: value, state: nextState, updatedAt: now };
+      } catch (error) {
+        this.database.exec('ROLLBACK');
+        throw error;
+      }
+    } else {
+      const transactions = this.state.bridgeTransactions || (this.state.bridgeTransactions = {});
+      const existing = transactions[id];
+      if (existing) {
+        if (existing.serial !== serial || existing.username !== key || existing.asset !== asset ||
+            Number(existing.amount) !== value) {
+          throw new Error('Crown Coin bridge job does not match its persisted transaction');
+        }
+        if (existing.state === nextState) return existing;
+        if (['completed', 'refunded', 'credited'].includes(existing.state)) {
+          throw new Error(`Crown Coin bridge transaction is already ${existing.state}`);
+        }
+        if (existing.state !== 'reserved' || nextState === 'reserved' || nextState === 'credited') {
+          throw new Error(`Invalid Crown Coin bridge transition from ${existing.state} to ${nextState}`);
+        }
+      } else if (!['reserved', 'credited'].includes(nextState) &&
+          !(balanceDelta === 0 && ['completed', 'refunded'].includes(nextState))) {
+        throw new Error('Crown Coin bridge reservation was not found');
+      }
+      const previousBalance = structuredClone(this.state.peggedBalances[key]);
+      const previousTransaction = existing ? { ...existing } : null;
+      const balance = this.state.peggedBalances[key] || { sNUM: 0, gNUM: 0 };
+      const updated = Math.round(((Number(balance[asset]) || 0) + balanceDelta * value) * 1000) / 1000;
+      if (updated < 0) throw new Error(`Insufficient ${asset} balance`);
+      this.state.peggedBalances[key] = { ...balance, [asset]: updated };
+      result = { jobId: id, serial, username: key, asset, amount: value, state: nextState, updatedAt: now };
+      transactions[id] = result;
+      if (!this.saveToFile()) {
+        if (previousBalance) this.state.peggedBalances[key] = previousBalance;
+        else delete this.state.peggedBalances[key];
+        if (previousTransaction) transactions[id] = previousTransaction;
+        else delete transactions[id];
+        throw new Error('Could not persist Crown Coin bridge transaction');
+      }
+    }
+
+    if (this.database) {
+      if (updatedPeggedBalance) this.state.peggedBalances[key] = updatedPeggedBalance;
+      (this.state.bridgeTransactions ||= {})[id] = result;
+      this.saveToFile();
+    }
+    userManager.setPeggedBalances(key, this.state.peggedBalances[key] || { sNUM: 0, gNUM: 0 });
+    return result;
+  }
+
+  reserveCrownCoinWithdrawal(jobId, serial, username, asset, amount) {
+    return this._applyCrownBridgeTransaction({
+      jobId, serial, username, asset, amount, nextState: 'reserved', balanceDelta: -1
+    });
+  }
+
+  creditCrownCoinMelt(jobId, serial, username, asset, amount) {
+    return this._applyCrownBridgeTransaction({
+      jobId, serial, username, asset, amount, nextState: 'credited', balanceDelta: 1
+    });
+  }
+
+  completeCrownCoinWithdrawal(jobId, serial, username, asset, amount) {
+    return this._applyCrownBridgeTransaction({
+      jobId, serial, username, asset, amount, nextState: 'completed', balanceDelta: 0
+    });
+  }
+
+  refundCrownCoinWithdrawal(jobId, serial, username, asset, amount) {
+    return this._applyCrownBridgeTransaction({
+      jobId, serial, username, asset, amount, nextState: 'refunded', balanceDelta: 1
+    });
+  }
+
+  adoptPreDebitedCrownCoinWithdrawal(jobId, serial, username, asset, amount, state = 'reserved') {
+    return this._applyCrownBridgeTransaction({
+      jobId, serial, username, asset, amount, nextState: state, balanceDelta: 0
+    });
+  }
+
+  adoptPreCreditedCrownCoinMelt(jobId, serial, username, asset, amount) {
+    return this._applyCrownBridgeTransaction({
+      jobId, serial, username, asset, amount, nextState: 'credited', balanceDelta: 0
+    });
   }
 
   /* ---- chain-backed movements ---- */

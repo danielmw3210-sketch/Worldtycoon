@@ -65,6 +65,7 @@ class GameStore {
     this.playerArmies = {};
     this.playerSoldiers = {};
     this.playerCoinPurses = {};
+    this.peggedListings = [];
     this.playerEquipment = {};
     this.battleLog = [];
     this.guilds = {};
@@ -219,6 +220,7 @@ class GameStore {
       if (raw.playerReputation && typeof raw.playerReputation === 'object') this.playerReputation = raw.playerReputation;
       if (raw.playerMarchTimeCreditMs && typeof raw.playerMarchTimeCreditMs === 'object') this.playerMarchTimeCreditMs = raw.playerMarchTimeCreditMs;
       if (Array.isArray(raw.auctions)) this.auctions = raw.auctions;
+      if (Array.isArray(raw.peggedListings)) this.peggedListings = raw.peggedListings;
 
       const byId = new Map(this.plots.map(p => [p.id, p]));
       let restored = 0;
@@ -508,6 +510,7 @@ class GameStore {
         playerReputation: this.playerReputation,
         playerMarchTimeCreditMs: this.playerMarchTimeCreditMs,
         auctions: this.auctions,
+        peggedListings: this.peggedListings,
         plots: this.plots
           .filter(p => p.isClaimed || p.pendingJobId || p.nftState?.stage !== 'unminted')
           .map(p => ({
@@ -546,8 +549,10 @@ class GameStore {
         } catch (err) { this.gameDb.exec('ROLLBACK'); throw err; }
       }
       fs.writeFileSync(this.statePath, serialized, 'utf8');
+      return true;
     } catch (err) {
       console.warn('[store] Failed to save game state:', err.message);
+      return false;
     }
   }
 
@@ -841,7 +846,7 @@ class GameStore {
     }
   }
 
-  recoverAtomicSwaps() {
+  async recoverAtomicSwaps() {
     if (!this.chainActivity) return;
     for (const auction of this.auctions || []) {
       if (!auction?.id || auction.status && !['active', 'buyout_pending', 'settlement_pending'].includes(auction.status)) continue;
@@ -945,7 +950,7 @@ class GameStore {
         if (auction && !auction.highestBidder) auction.status = 'expired';
       }
     }
-    this.sweepExpiredAuctions();
+    await this.sweepExpiredAuctions();
   }
 
   _settleTransferReservation(job, confirmed) {
@@ -1088,6 +1093,87 @@ class GameStore {
     this._recordRegistrations(job);
     mintQueue._saveNow();
     this.scheduleSave();
+  }
+
+  recoverPendingCrownCoinJobs() {
+    const jobs = [...mintQueue.jobs, ...mintQueue.history];
+    let restored = 0;
+    let queueChanged = false;
+    for (const coin of this.mintLedger.flatMap(entry => entry.coins || [entry])) {
+      if (!['melt_pending', 'withdraw_pending'].includes(coin.status)) continue;
+      const type = coin.status === 'melt_pending' ? 'crown_coin_melt' : 'crown_coin_withdraw';
+      const job = jobs.find(item => item.id === coin.pendingJobId) ||
+        mintQueue.jobs.find(item => item.type === type && item.snapshot?.serial === coin.serial);
+      if (!job) {
+        const transaction = coin.pendingJobId
+          ? chainLedger.getCrownBridgeTransaction(coin.pendingJobId)
+          : null;
+        if (transaction?.state === 'reserved') {
+          chainLedger.refundCrownCoinWithdrawal(transaction.jobId, coin.serial,
+            transaction.username, transaction.asset, transaction.amount);
+          coin.status = 'locked';
+        } else if (transaction?.state === 'completed') {
+          coin.owner = transaction.username;
+          coin.status = 'owned';
+        } else if (transaction?.state === 'credited') {
+          coin.owner = TREASURY;
+          coin.status = 'locked';
+        } else {
+          coin.status = coin.status === 'melt_pending' ? 'owned' : 'locked';
+        }
+        delete coin.pendingJobId;
+        delete coin.pendingOwner;
+        restored += 1;
+        continue;
+      }
+
+      if (coin.status === 'melt_pending' && job.type === 'crown_coin_melt' &&
+          job.status === 'confirmed' && job.gameApplied &&
+          !chainLedger.getCrownBridgeTransaction(job.id)) {
+        chainLedger.adoptPreCreditedCrownCoinMelt(
+          job.id, coin.serial, job.snapshot.username, job.snapshot.asset, job.snapshot.amount
+        );
+      }
+
+      if (coin.status === 'withdraw_pending') {
+        let transaction = chainLedger.getCrownBridgeTransaction(job.id);
+        if (!transaction && job.snapshot?.bridgeVersion === 1) {
+          if (job.steps.some(step => step.status !== 'pending')) {
+            console.error(`[crown-bridge] Withdrawal ${job.id} has no pegged reservation after chain processing began; manual reconciliation required`);
+            continue;
+          }
+          mintQueue.jobs = mintQueue.jobs.filter(item => item.id !== job.id);
+          queueChanged = true;
+          coin.status = 'locked';
+          delete coin.pendingJobId;
+          delete coin.pendingOwner;
+          restored += 1;
+          continue;
+        }
+        if (!transaction) {
+          const legacyState = job.status === 'confirmed'
+            ? 'completed'
+            : job.status === 'revert_failed' ? 'reserved'
+              : FAILED_JOB_STATUSES.has(job.status) ? 'refunded' : 'reserved';
+          transaction = chainLedger.adoptPreDebitedCrownCoinWithdrawal(
+            job.id, coin.serial, job.snapshot.username, job.snapshot.asset, job.snapshot.amount, legacyState
+          );
+        }
+      }
+
+      coin.pendingJobId = job.id;
+      if (job.status === 'confirmed') this._onJobConfirmed(job);
+      else if (FAILED_JOB_STATUSES.has(job.status)) this._onJobReverted(job);
+      restored += 1;
+    }
+
+    if (queueChanged && !mintQueue._saveNow()) {
+      throw new Error('Could not persist Crown Coin bridge recovery');
+    }
+    if (restored && !this.saveState()) {
+      throw new Error('Could not persist recovered Crown Coin bridge state');
+    }
+    return restored;
   }
 
   _recoverJobs() {
@@ -1362,7 +1448,9 @@ class GameStore {
     }
     if (job.type === 'transfer') return this._settleTransferReservation(job, true);
     if (job.type === 'deposit' && !job.gameApplied) return this._settleDepositJob(job);
-    if (job.gameApplied && job.type !== 'battle_settlement') return;
+    if (job.gameApplied && ![
+      'battle_settlement', 'gpu_crown_mint', 'crown_coin_melt', 'crown_coin_withdraw'
+    ].includes(job.type)) return;
     if (job.type === 'battle_settlement' && this.battleLog.some(b => b.battleId === job.snapshot?.report?.battleId)) return;
     if (this.seasonStartedAt && Date.parse(job.createdAt || 0) < Date.parse(this.seasonStartedAt)) {
       // Retired-season transactions may settle on chain, but their old game
@@ -1376,6 +1464,47 @@ class GameStore {
 
     const username = job.username;
     const found = key => job.steps.find(s => s.key === key && !s.compensation);
+
+    if (job.type === 'gpu_crown_mint') {
+      const coin = job.snapshot?.coin;
+      if (coin && !this.mintLedger.some(entry => (entry.coins || [entry]).some(item => item.serial === coin.serial))) {
+        coin.status = 'owned';
+        delete coin.pendingJobId;
+        this.mintLedger.unshift(coin);
+      }
+      this.scheduleSave();
+      mintQueue._saveSoon();
+      return;
+    }
+    if (job.type === 'crown_coin_melt') {
+      const coin = this.mintLedger.flatMap(entry => entry.coins || [entry]).find(item => item.serial === job.snapshot?.serial);
+      if (coin && coin.status === 'melt_pending') {
+        chainLedger.creditCrownCoinMelt(
+          job.id, coin.serial, job.snapshot.username, job.snapshot.asset, Number(job.snapshot.amount)
+        );
+        coin.owner = TREASURY;
+        coin.status = 'locked';
+        delete coin.pendingJobId;
+      }
+      this.scheduleSave();
+      mintQueue._saveSoon();
+      return;
+    }
+    if (job.type === 'crown_coin_withdraw') {
+      const coin = this.mintLedger.flatMap(entry => entry.coins || [entry]).find(item => item.serial === job.snapshot?.serial);
+      if (coin && coin.status === 'withdraw_pending') {
+        chainLedger.completeCrownCoinWithdrawal(
+          job.id, coin.serial, job.snapshot.username, job.snapshot.asset, Number(job.snapshot.amount)
+        );
+        coin.owner = job.snapshot.username;
+        coin.status = 'owned';
+        delete coin.pendingJobId;
+        delete coin.pendingOwner;
+      }
+      this.scheduleSave();
+      mintQueue._saveSoon();
+      return;
+    }
 
     try {
       if (job.type === 'army_silver_payroll') {
@@ -1492,8 +1621,12 @@ class GameStore {
         return;
       }
 
-      if (job.type === 'plot_sale' || job.type === 'auction_buyout') {
+      if (job.type === 'plot_sale' || job.type === 'auction_buyout' || job.type === 'pegged_trade') {
         const snapshot = job.snapshot || {};
+        const peggedListing = job.type === 'pegged_trade'
+          ? this.peggedListings.find(item => item.id === snapshot.peggedListingId && item.status === 'pending' && item.jobId === job.id)
+          : null;
+        if (job.type === 'pegged_trade' && !peggedListing) throw new Error('Pegged listing is no longer pending settlement');
         const from = String(snapshot.from || username || '').toLowerCase();
         const to = String(snapshot.to || '').toLowerCase();
         const gross = Number(snapshot.amount) || 0;
@@ -1532,6 +1665,11 @@ class GameStore {
             plot.marketListing = null;
             plot.marketSaleJobId = null;
           }
+        }
+        if (peggedListing) {
+          chainLedger.transferPegged('__pegged_market_escrow__', from, snapshot.peggedAsset, Number(snapshot.peggedAmount));
+          peggedListing.status = 'sold';
+          peggedListing.updatedAt = new Date().toISOString();
         }
         this.scheduleSave();
         return;
@@ -1843,6 +1981,17 @@ class GameStore {
         } else if (job.type === 'auction_settlement') {
           const auc = this.auctions.find(item => item.id === job.snapshot?.auctionId);
           if (auc) this._transferAuctionAsset(auc, job.snapshot?.previousBidder);
+        } else if (job.type === 'auction_refund') {
+          const auc = this.auctions.find(item => item.id === job.snapshot?.auctionId);
+          if (auc) {
+            auc.status = 'refunded';
+            auc.settlementJobId = null;
+            auc.settlementError = null;
+          }
+          const swapId = job.snapshot?.atomicSwapId;
+          if (swapId && this.chainActivity?.getAtomicSwap(swapId)?.state === 'locked') {
+            this.chainActivity.transitionAtomicSwap(swapId, 'locked', 'refunded');
+          }
         } else if (job.type === 'stock_buy' || job.type === 'stock_sell') {
           const portfolio = this.userStocks[job.snapshot?.username] || (this.userStocks[job.snapshot?.username] = {});
           const delta = Number(job.snapshot?.shares) || 0;
@@ -1852,13 +2001,11 @@ class GameStore {
           const coin = job.snapshot?.coin;
           if (coin) {
             this.mintLedger.unshift(coin);
-            if (this.mintLedger.length > 500) this.mintLedger.pop();
           }
         } else if (job.type === 'predecimal_mint') {
           const coinBatch = job.snapshot?.coin;
           if (coinBatch && !this.mintLedger.some(batch => batch.id === coinBatch.id)) {
             this.mintLedger.unshift(coinBatch);
-            if (this.mintLedger.length > 500) this.mintLedger.pop();
             const coinOwner = String(coinBatch.mintedBy || '').replace(/^@/, '').toLowerCase();
             if (coinOwner) this.playerCoinPurses[coinOwner] = round(Number(this.playerCoinPurses[coinOwner] || 0) + Number(coinBatch.amountNum || 0), 6);
           }
@@ -1988,6 +2135,44 @@ class GameStore {
     }
     if (job.type === 'currency_mint' || job.type === 'treasury_block_reward') {
       chainLedger.dropPending(job.username, Number(job.snapshot?.amount) || 0);
+      return;
+    }
+    if (job.type === 'pegged_trade') {
+      if (job.status === 'revert_failed') {
+        console.error(`[pegged-market] Sale ${job.id} has uncertain chain status; buyer NUM remains reserved`);
+        return;
+      }
+      chainLedger.unlock(job.snapshot?.from, Number(job.snapshot?.amount) || 0);
+      const listing = this.peggedListings.find(item => item.id === job.snapshot?.peggedListingId && item.jobId === job.id);
+      if (listing) {
+        listing.status = 'active';
+        delete listing.buyer;
+        delete listing.jobId;
+        listing.updatedAt = new Date().toISOString();
+      }
+      job.gameApplied = true;
+      this.scheduleSave();
+      mintQueue._saveSoon();
+      return;
+    }
+    if (job.type === 'crown_coin_melt' || job.type === 'crown_coin_withdraw') {
+      if (job.status === 'revert_failed') {
+        console.error(`[crown-bridge] ${job.type} ${job.id} has uncertain chain status; coin and balance remain reserved`);
+        return;
+      }
+      const coin = this.mintLedger.flatMap(entry => entry.coins || [entry]).find(item => item.serial === job.snapshot?.serial);
+      if (job.type === 'crown_coin_melt' && coin?.status === 'melt_pending') {
+        coin.status = 'owned';
+        delete coin.pendingJobId;
+      } else if (job.type === 'crown_coin_withdraw' && coin?.status === 'withdraw_pending') {
+        chainLedger.refundCrownCoinWithdrawal(
+          job.id, coin.serial, job.snapshot.username, job.snapshot.asset, Number(job.snapshot.amount)
+        );
+        coin.status = 'locked';
+        delete coin.pendingJobId;
+        delete coin.pendingOwner;
+      }
+      this.scheduleSave();
       return;
     }
     if (job.gameApplied) return;
@@ -2266,7 +2451,32 @@ class GameStore {
             }
           );
           if (reopened) auction.atomicSwapId = reopened.swap_id;
+          if (auction.category === 'Crown Coin' && auction.highestBidder) {
+            try {
+              this._queueAuctionRefund(
+                auction,
+                `Crown Coin transfer failed during settlement; refund queued: ${job.failure || 'asset transfer failed'}`
+              );
+            } catch (error) {
+              auction.settlementError = `Crown Coin settlement failed and escrow refund could not be queued: ${error.message}`;
+              console.error(`[auction] Could not refund ${auction.id}:`, error.message);
+            }
+          }
         }
+        this.scheduleSave();
+        return;
+      }
+
+      if (job.type === 'auction_refund') {
+        chainLedger.unlock(job.snapshot?.from || TREASURY, Number(job.snapshot?.amount) || 0);
+        const auction = this.auctions.find(item => item.id === job.snapshot?.auctionId);
+        if (auction) {
+          auction.status = 'refund_failed';
+          auction.settlementJobId = null;
+          auction.settlementError = job.failure || 'Auction escrow refund failed';
+        }
+        const swapId = job.snapshot?.atomicSwapId;
+        if (swapId) this.chainActivity?.clearAtomicSwapJob(swapId, job.id);
         this.scheduleSave();
         return;
       }

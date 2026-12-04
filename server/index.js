@@ -8,6 +8,7 @@ import { gameStore } from './data/store.js';
 import { numistaRpc } from './numista/rpc.js';
 import { userManager } from './data/users.js';
 import { startBuiltInStratumServer } from './mining/stratumServer.js';
+import { GpuStratumPool } from './mining/gpuStratum.js';
 import { stripeOnramp } from './payment/stripeOnramp.js';
 import { chainAdapter } from './numista/chainAdapter.js';
 import { mintQueue } from './numista/mintQueue.js';
@@ -145,6 +146,11 @@ function assetUnitsToNum(value) {
 }
 
 const receiveAddressJobs = new Map();
+const gpuPool = new GpuStratumPool({
+  resolveWorker: identifier => userManager.getUser(identifier) || userManager.findByAddress(identifier),
+  onBlockFound: ({ username, receiveAddress, ...block }) =>
+    gameStore.mintGpuCrownCoin({ username, receiveAddress, block })
+});
 
 async function getOrCreateReceiveAddress(username) {
   const user = userManager.getUser(username);
@@ -239,7 +245,7 @@ registerPlotArmyRoutes(app, { requireSessionUser, toPublicPlot });
 registerDiplomacyRoutes(app, { requireSessionUser });
 registerChainAssetRoutes(app, { requireSessionUser });
 registerEconomyRoutes(app, { requireSessionUser, toPublicPlot, walletView });
-registerMiningRoutes(app, { getOrCreateReceiveAddress, requireUser });
+registerMiningRoutes(app, { getOrCreateReceiveAddress, requireUser, gpuPool });
 registerExplorerRoutes(app, { chainActivity: gameStore.chainActivity });
 registerOnrampRoutes(app, { requireSessionUser });
 registerDevRoutes(app, { requireAdmin });
@@ -292,7 +298,8 @@ async function boot() {
   chainLedger.configure({ adapter: chainAdapter });
   await chainLedger.bootstrap();
   mintQueue.start();
-  gameStore.recoverAtomicSwaps();
+  gameStore.recoverPendingCrownCoinJobs();
+  await gameStore.recoverAtomicSwaps();
   if (gameStore.chainActivity && capabilities.mode === 'live') {
     new ChainActivityScanner({
       activityStore: gameStore.chainActivity,
@@ -331,6 +338,7 @@ async function boot() {
   });
 
   if (process.env.NUMISTA_DISABLE_STRATUM !== '1') startBuiltInStratumServer();
+  if (CONFIG.GPU_STRATUM.ENABLED) gpuPool.start();
 
   // Load the custodial wallet up front so subaddress and asset operations do
   // not each pay the "No wallet file" retry cost.

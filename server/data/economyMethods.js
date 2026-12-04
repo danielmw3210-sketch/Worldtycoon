@@ -95,7 +95,8 @@ export class EconomyMethods {
     assetRef,
     plotId = null,
     auctionId = null,
-    atomicSwapId = null
+    atomicSwapId = null,
+    extraSnapshot = {}
   }) {
     const rawGross = Number(grossAmount);
     const rawSellerNet = Number(sellerAmount);
@@ -134,6 +135,12 @@ export class EconomyMethods {
     if (category === 'Land Plot') {
       const assetId = deedAssetId(plotId || assetRef);
       steps.push(transferStep('asset_transfer', `Transfer deed ${assetRef} to @${from}`, assetId, DEED_ASSET_TYPE, to, from, 1));
+    } else if (category === 'Crown Coin') {
+      const coin = this.mintLedger.flatMap(batch => batch.coins || [batch]).find(item => item.serial === assetRef);
+      if (!coin || coin.status !== 'owned' || String(coin.owner || '').toLowerCase() !== String(to).toLowerCase()) {
+        throw new Error('Crown Coin is no longer available for this sale');
+      }
+      steps.push(transferStep('asset_transfer', `Transfer Crown Coin ${assetRef} to @${from}`, coin.assetId, DEED_ASSET_TYPE, to, from, 1));
     }
 
     chainLedger.lock(from, gross);
@@ -145,6 +152,7 @@ export class EconomyMethods {
         assetId: category === 'Land Plot' ? deedAssetId(plotId || assetRef) : NUM_ASSET_ID,
         requiredConfirmations: REQUIRED_CONFIRMATIONS,
         snapshot: {
+          ...extraSnapshot,
           from,
           to,
           amount: gross,
@@ -281,12 +289,16 @@ export class EconomyMethods {
     };
   }
 
-  placeBid(auctionId, bidAmount, username) {
-    this.sweepExpiredAuctions();
+  async placeBid(auctionId, bidAmount, username) {
+    await this.sweepExpiredAuctions();
     const auc = this.auctions.find(a => a.id === auctionId);
     if (!auc || auc.status !== 'active' || Date.now() >= new Date(auc.endsAt).getTime()) throw new Error("This auction listing has expired");
     if (String(auc.seller || '').replace(/^@/, '').toLowerCase() === String(username || '').replace(/^@/, '').toLowerCase()) {
       throw new Error('You cannot bid on your own listing');
+    }
+    const seller = String(auc.seller || '').replace(/^@/, '').toLowerCase();
+    if (!(await this._ownsMarketplaceAsset(auc.category, auc.assetRef, seller))) {
+      throw new Error('The seller no longer holds this auction asset');
     }
     bidAmount = normalizeNum(Number(bidAmount));
     if (!(bidAmount > auc.currentBid)) {

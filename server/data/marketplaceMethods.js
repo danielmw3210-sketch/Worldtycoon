@@ -1,10 +1,87 @@
+import { randomUUID } from 'node:crypto';
 import { CONFIG } from '../config.js';
 import { chainAdapter } from '../numista/chainAdapter.js';
 import { mintQueue } from '../numista/mintQueue.js';
+import { chainLedger } from './chainLedger.js';
 import { TREASURY } from './gameRules.js';
 import { DEED_ASSET_TYPE, deedAssetId, normalizeNum } from './deedRegistry.js';
 
+const PEGGED_ESCROW_ACCOUNT = '__pegged_market_escrow__';
+
 export class MarketplaceMethods {
+    createPeggedListing({ seller, asset, amount, priceNum }) {
+      const owner = String(seller || '').replace(/^@/, '').trim().toLowerCase();
+      const price = normalizeNum(Number(priceNum));
+      const quantity = Number(amount);
+      if (!owner || !['sNUM', 'gNUM'].includes(asset) || !Number.isFinite(price) || price <= 0 ||
+          !Number.isFinite(quantity) || quantity <= 0 || Math.abs(quantity * 1000 - Math.round(quantity * 1000)) > 1e-8) {
+        throw new Error('Enter a valid sNUM/gNUM amount and positive NUM asking price');
+      }
+      chainLedger.transferPegged(owner, PEGGED_ESCROW_ACCOUNT, asset, quantity);
+      const listing = {
+        id: `peg-${randomUUID()}`,
+        seller: owner,
+        asset,
+        amount: Math.round(quantity * 1000) / 1000,
+        priceNum: price,
+        status: 'active',
+        createdAt: new Date().toISOString()
+      };
+      this.peggedListings.unshift(listing);
+      this.scheduleSave();
+      return listing;
+    }
+
+    listPeggedListings() {
+      return this.peggedListings.filter(listing => ['active', 'pending'].includes(listing.status)).map(listing => ({ ...listing }));
+    }
+
+    cancelPeggedListing({ username, listingId }) {
+      const owner = String(username || '').trim().toLowerCase();
+      const listing = this.peggedListings.find(item => item.id === String(listingId || ''));
+      if (!listing || listing.status !== 'active' || listing.seller !== owner) throw new Error('Pegged asset listing is not available to cancel');
+      chainLedger.transferPegged(PEGGED_ESCROW_ACCOUNT, owner, listing.asset, listing.amount);
+      listing.status = 'cancelled';
+      listing.updatedAt = new Date().toISOString();
+      this.scheduleSave();
+      return listing;
+    }
+
+    buyPeggedListing({ buyer, listingId }) {
+      const purchaser = String(buyer || '').trim().toLowerCase();
+      const listing = this.peggedListings.find(item => item.id === String(listingId || ''));
+      if (!listing || listing.status !== 'active' || !purchaser || purchaser === listing.seller) {
+        throw new Error('Pegged asset listing is unavailable');
+      }
+      const gross = Number(listing.priceNum);
+      const taxAmount = +(gross * CONFIG.ECONOMY.SECONDARY_MARKET_TAX_RATE).toFixed(4);
+      listing.status = 'pending';
+      listing.buyer = purchaser;
+      listing.updatedAt = new Date().toISOString();
+      try {
+        const job = this._enqueueMarketplaceSale({
+          type: 'pegged_trade',
+          from: purchaser,
+          to: listing.seller,
+          grossAmount: gross,
+          sellerAmount: +(gross - taxAmount).toFixed(4),
+          taxAmount,
+          category: 'Pegged Asset',
+          assetRef: listing.id,
+          extraSnapshot: { peggedListingId: listing.id, peggedAsset: listing.asset, peggedAmount: listing.amount }
+        });
+        listing.jobId = job.id;
+        this.scheduleSave();
+        return { listing, job: mintQueue.publicJob(job) };
+      } catch (err) {
+        listing.status = 'active';
+        delete listing.buyer;
+        delete listing.jobId;
+        this.scheduleSave();
+        throw err;
+      }
+    }
+
     async listPlotForSale(plotId, username, priceNum) {
       const plot = this.getPlotById(plotId);
       const seller = String(username || '').replace(/^@/, '').toLowerCase();
@@ -76,7 +153,7 @@ export class MarketplaceMethods {
       const clean = String(seller || '').replace(/^@/, '').toLowerCase();
       const cat = String(category || 'Land Plot');
       const ref = String(assetRef || '').trim();
-      const supported = new Set(['Land Plot', 'Pre-1920 Coin', 'Peerage Title']);
+      const supported = new Set(['Land Plot', 'Pre-1920 Coin', 'Crown Coin', 'Peerage Title']);
       if (!clean || !supported.has(cat)) throw new Error('This marketplace currently supports plots, minted coins, and peerage titles');
       if (!ref) throw new Error('Choose an asset to list');
       if (!(await this._ownsMarketplaceAsset(cat, ref, clean))) throw new Error('You do not own this asset');
@@ -124,6 +201,13 @@ export class MarketplaceMethods {
         return this.mintLedger.some(batch => (batch.coins || [batch]).some(coin =>
           coin.serial === assetRef && String(coin.owner || '').replace(/^@/, '').toLowerCase() === username));
       }
+      if (category === 'Crown Coin') {
+        const coin = this.mintLedger.flatMap(batch => batch.coins || [batch]).find(item =>
+          item.serial === assetRef && item.status === 'owned' &&
+          String(item.owner || '').replace(/^@/, '').toLowerCase() === username);
+        return !!coin &&
+          Number(await chainAdapter.getAssetBalance(coin.assetId, username)) >= 1;
+      }
       if (category === 'Peerage Title') return this.playerTitles[username] === assetRef;
       return false;
     }
@@ -145,6 +229,12 @@ export class MarketplaceMethods {
         const coin = this.mintLedger.flatMap(batch => batch.coins || [batch]).find(item => item.serial === auction.assetRef);
         if (!coin || String(coin.owner || '').replace(/^@/, '').toLowerCase() !== seller) throw new Error('Auction coin ownership changed before settlement');
         coin.owner = recipient;
+      } else if (auction.category === 'Crown Coin') {
+        const coin = this.mintLedger.flatMap(batch => batch.coins || [batch]).find(item => item.serial === auction.assetRef);
+        if (!coin || coin.status !== 'owned' || String(coin.owner || '').replace(/^@/, '').toLowerCase() !== seller) {
+          throw new Error('Auction Crown Coin ownership changed before settlement');
+        }
+        coin.owner = recipient;
       } else if (auction.category === 'Peerage Title') {
         if (this.playerTitles[seller] !== auction.assetRef) throw new Error('Auction title ownership changed before settlement');
         this.playerTitles[recipient] = this.playerTitles[seller];
@@ -157,7 +247,7 @@ export class MarketplaceMethods {
     }
 
     async buyoutAuction(auctionId, buyerUsername) {
-      this.sweepExpiredAuctions();
+      await this.sweepExpiredAuctions();
       const auction = this.auctions.find(item => item.id === auctionId);
       if (!auction || auction.status !== 'active' || Date.now() >= Date.parse(auction.endsAt)) throw new Error('This auction listing has expired');
       if (!auction.buyoutPrice) throw new Error('This listing does not have an instant buyout price');
@@ -190,7 +280,46 @@ export class MarketplaceMethods {
       return { ...auction, job: mintQueue.publicJob(job) };
     }
 
-    sweepExpiredAuctions() {
+    async sweepExpiredAuctions() {
+      if (this._auctionSweepPromise) return this._auctionSweepPromise;
+      this._auctionSweepPromise = this._sweepExpiredAuctions();
+      try {
+        return await this._auctionSweepPromise;
+      } finally {
+        this._auctionSweepPromise = null;
+      }
+    }
+
+    _queueAuctionRefund(auction, reason) {
+      const buyer = String(auction.highestBidder || '').replace(/^@/, '').toLowerCase();
+      const amount = Number(auction.currentBid) || 0;
+      if (!buyer || !(amount > 0)) throw new Error('Auction has no escrowed bidder funds to refund');
+      const swapId = this._auctionSwapId(auction);
+      const job = this._runAtomicDbTransaction(() => {
+        const refundJob = this._enqueueNumTransfer({
+          type: 'auction_refund',
+          from: TREASURY,
+          to: buyer,
+          amount,
+          description: `Refund Crown Coin auction #${auction.id}`,
+          snapshot: { auctionId: auction.id, atomicSwapId: swapId, previousBidder: buyer, refundAmount: amount }
+        });
+        this._recordAtomicSwapJob(swapId, refundJob, {
+          operation: 'refund',
+          buyer,
+          amount,
+          payload: { category: auction.category, assetRef: auction.assetRef, reason }
+        });
+        return refundJob;
+      });
+      auction.status = 'refund_pending';
+      auction.settlementJobId = job.id;
+      auction.settlementError = reason;
+      this.scheduleSave();
+      return job;
+    }
+
+    async _sweepExpiredAuctions() {
       const now = Date.now();
       for (const auction of this.auctions) {
         if (auction.status !== 'active' || !auction.endsAt || now < Date.parse(auction.endsAt)) continue;
@@ -204,11 +333,32 @@ export class MarketplaceMethods {
         const gross = Number(auction.currentBid);
         const taxAmount = +(gross * CONFIG.ECONOMY.SECONDARY_MARKET_TAX_RATE).toFixed(4);
         const sellerAmount = +(gross - taxAmount).toFixed(4);
-        const extraSteps = auction.category === 'Land Plot' ? [{
+        let extraSteps = [];
+        if (auction.category === 'Land Plot') {
+          extraSteps = [{
           key: 'asset_transfer', label: `Transfer deed ${auction.assetRef} to @${buyer}`,
           operation: { accountIndex: 0, kind: 'transfer', assetId: deedAssetId(auction.assetRef), assetType: DEED_ASSET_TYPE, from: seller, to: buyer, amountUnits: 1 },
           compensate: { accountIndex: 0, kind: 'transfer', assetId: deedAssetId(auction.assetRef), assetType: DEED_ASSET_TYPE, from: buyer, to: seller, amountUnits: 1 }
-        }] : [];
+          }];
+        } else if (auction.category === 'Crown Coin') {
+          const coin = this.mintLedger.flatMap(batch => batch.coins || [batch])
+            .find(item => item.serial === auction.assetRef);
+          if (!coin || !(await this._ownsMarketplaceAsset('Crown Coin', auction.assetRef, seller))) {
+            const reason = 'Crown Coin is no longer held by the seller on-chain.';
+            try {
+              this._queueAuctionRefund(auction, reason);
+            } catch (err) {
+              auction.settlementError = `${reason} Escrow refund could not be queued: ${err.message}`;
+              console.error(`[auction] Could not refund ${auction.id}:`, err.message);
+            }
+            continue;
+          }
+          extraSteps = [{
+            key: 'asset_transfer', label: `Transfer Crown Coin ${auction.assetRef} to @${buyer}`,
+            operation: { accountIndex: 0, kind: 'transfer', assetId: coin.assetId, assetType: DEED_ASSET_TYPE, from: seller, to: buyer, amountUnits: 1 },
+            compensate: { accountIndex: 0, kind: 'transfer', assetId: coin.assetId, assetType: DEED_ASSET_TYPE, from: buyer, to: seller, amountUnits: 1 }
+          }];
+        }
         try {
           const swapId = this._auctionSwapId(auction);
           const job = this._runAtomicDbTransaction(() => {

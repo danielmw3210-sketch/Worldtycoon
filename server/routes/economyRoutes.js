@@ -83,23 +83,27 @@ app.post('/api/bank/claim-interest', (req, res) => {
 // AUCTION HOUSE API
 // ----------------------------------------------------
 
-app.get('/api/auctions', (req, res) => {
-  res.json({
-    auctions: gameStore.sweepExpiredAuctions().map(a => ({
-      ...a,
-      seller: a.seller.startsWith('@') ? a.seller : `@${a.seller}`,
-      highestBidder: a.highestBidder ? (a.highestBidder.startsWith('@') ? a.highestBidder : `@${a.highestBidder}`) : null
-    }))
-  });
+app.get('/api/auctions', async (req, res) => {
+  try {
+    res.json({
+      auctions: (await gameStore.sweepExpiredAuctions()).map(a => ({
+        ...a,
+        seller: a.seller.startsWith('@') ? a.seller : `@${a.seller}`,
+        highestBidder: a.highestBidder ? (a.highestBidder.startsWith('@') ? a.highestBidder : `@${a.highestBidder}`) : null
+      }))
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.post("/api/auctions/create", async (req, res) => { try { const u = requireSessionUser(req, res); if (!u) return; const { category, assetRef, title, startingBid, buyoutPrice, durationHours } = req.body || {}; const auc = await gameStore.createUniversalAuction({ seller: u, category, assetRef, title, startingBid, buyoutPrice, durationHours }); res.json({ success: true, auction: auc }); } catch (e) { res.status(400).json({ error: e.message }); } }); app.post("/api/auctions/:id/buyout", async (req, res) => { try { const u = requireSessionUser(req, res); if (!u) return; const auc = await gameStore.buyoutAuction(req.params.id, u); res.json({ success: true, auction: auc, wallet: walletView(u) }); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/auctions/:id/bid', (req, res) => {
+app.post('/api/auctions/:id/bid', async (req, res) => {
   try {
     const { amount } = req.body;
     const username = requireSessionUser(req, res);
     if (!username) return;
-    const auction = gameStore.placeBid(req.params.id, Number(amount), username);
+    const auction = await gameStore.placeBid(req.params.id, Number(amount), username);
     res.json({ success: true, auction, wallet: walletView(username) });
   } catch (err) {
     res.status(400).json({ error: err.message });

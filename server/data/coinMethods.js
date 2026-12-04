@@ -4,7 +4,9 @@ import { CONFIG } from '../config.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { userManager } from './users.js';
 import { TREASURY } from './gameRules.js';
-import { normalizeNum } from './deedRegistry.js';
+import { chainAdapter } from '../numista/chainAdapter.js';
+import { chainLedger } from './chainLedger.js';
+import { DEED_ASSET_TYPE, metadataHash, normalizeNum, readDeedMetadata, saveDeedMetadata, sha256Hex } from './deedRegistry.js';
 
 export class CoinMethods {
   mintCoin({ metal, weightGrams, purity, mintPlotId, username }) {
@@ -49,6 +51,243 @@ export class CoinMethods {
       snapshot: { coin }
     });
     return { pending: true, coin, job: mintQueue.publicJob(job) };
+  }
+
+  mintGpuCrownCoin({ username, receiveAddress, block }) {
+    if (!['live', 'simulate'].includes(chainAdapter.mode)) {
+      throw new Error(`Crown Coin minting is disabled: ${chainAdapter.reason}`);
+    }
+    const owner = String(username || '').trim().toLowerCase();
+    if (!userManager.getUser(owner)) throw new Error('GPU block winner is not a Worldtycoon account');
+    const rarity = block?.rarity;
+    if (!rarity || !['sNUM', 'gNUM'].includes(rarity.asset) || !['silver', 'gold'].includes(rarity.metal)) {
+      throw new Error('GPU block rarity data is invalid');
+    }
+    const serial = `CROWN-GPU-${Number(block.height)}-${String(block.seedHash).slice(0, 8)}-${String(block.nonce).slice(0, 8)}`;
+    if (this.mintLedger.some(entry => (entry.coins || [entry]).some(coin => coin.serial === serial))) {
+      const queued = [...mintQueue.jobs, ...mintQueue.history].find(job => job.snapshot?.coin?.serial === serial);
+      if (queued) return { coin: queued.snapshot.coin, job: mintQueue.publicJob(queued) };
+      throw new Error('Crown Coin serial already exists');
+    }
+    const coin = {
+      serial,
+      name: rarity.metal === 'silver'
+        ? (rarity.tier.includes('Rare') ? 'Victoria Gothic Crown' : 'Crown Silver Coin')
+        : (rarity.tier.includes('Legendary') ? 'Imperial Sovereign' : 'Gold Sovereign'),
+      metal: rarity.metal,
+      rarity: rarity.tier,
+      peggedAsset: rarity.asset,
+      peggedValue: Number(rarity.value),
+      owner,
+      receiveAddress: receiveAddress || userManager.getUser(owner)?.receiveAddress?.address || null,
+      status: 'pending_mint',
+      gpuBlockHeight: Number(block.height),
+      numistaSeedHeight: Number(block.chainHeight),
+      numistaSeedHash: String(block.seedHash).toLowerCase(),
+      winningNonce: String(block.nonce).toLowerCase(),
+      winningHash: String(block.hash).toLowerCase(),
+      rarityRoll: Number(rarity.roll),
+      rarityDigest: String(rarity.digest),
+      createdAt: new Date().toISOString()
+    };
+    const metadata = {
+      app: 'worldtycoon',
+      schema: 'worldtycoon.crown-coin/v1',
+      serial,
+      name: coin.name,
+      metal: coin.metal,
+      rarity: coin.rarity,
+      peggedAsset: coin.peggedAsset,
+      peggedValue: coin.peggedValue,
+      gpuBlockHeight: coin.gpuBlockHeight,
+      numistaSeedHeight: coin.numistaSeedHeight,
+      numistaSeedHash: coin.numistaSeedHash,
+      winningNonce: coin.winningNonce,
+      winningHash: coin.winningHash,
+      rarityRoll: coin.rarityRoll,
+      rarityDigest: coin.rarityDigest
+    };
+    const assetId = sha256Hex(`worldtycoon:crown-coin:v1:${serial}`);
+    coin.assetId = assetId;
+    saveDeedMetadata(assetId, metadata);
+    const saved = readDeedMetadata(assetId);
+    if (!saved?.verified || saved.metadataHash !== metadataHash(metadata)) {
+      throw new Error('Crown Coin metadata could not be verified');
+    }
+    const registrationSteps = this._registrationSteps([owner]);
+    try {
+      const job = mintQueue.enqueue({
+        type: 'gpu_crown_mint',
+        username: owner,
+        assetId,
+        snapshot: { coin },
+        meta: { name: `${coin.rarity} · ${coin.name}` },
+        steps: [
+          ...registrationSteps,
+          { key: 'create', label: `Create Crown Coin ${serial}`, operation: {
+            accountIndex: 0, kind: 'create_asset', assetId, assetType: DEED_ASSET_TYPE,
+            maxSupply: 1, metadataHash: saved.metadataHash
+          } },
+          { key: 'mint', label: `Mint Crown Coin ${serial} to @${owner}`, operation: {
+            accountIndex: 0, kind: 'mint', assetId, assetType: DEED_ASSET_TYPE,
+            recipient: owner, amountUnits: 1
+          } }
+        ]
+      });
+      return { coin, job: mintQueue.publicJob(job) };
+    } catch (err) {
+      registrationSteps.forEach(step => this.pendingUsernameRegistrations.delete(step.operation.username));
+      throw err;
+    }
+  }
+
+  async meltCrownCoin({ username, serial }) {
+    const owner = String(username || '').trim().toLowerCase();
+    const coin = this.mintLedger.flatMap(entry => entry.coins || [entry]).find(item => item.serial === String(serial || ''));
+    if (!coin || coin.status !== 'owned' || String(coin.owner || '').toLowerCase() !== owner) throw new Error('Crown Coin is not available in your inventory');
+    if (this.auctions.some(auction => ['active', 'buyout_pending', 'settlement_pending'].includes(auction.status) &&
+      auction.category === 'Crown Coin' && auction.assetRef === coin.serial)) {
+      throw new Error('Remove this Crown Coin from its active auction before melting it');
+    }
+    if (!['sNUM', 'gNUM'].includes(coin.peggedAsset) || !Number.isFinite(Number(coin.peggedValue))) throw new Error('Crown Coin has no valid pegged redemption value');
+    coin.status = 'melt_pending';
+    if (!this.saveState()) {
+      coin.status = 'owned';
+      throw new Error('Could not persist the Crown Coin melt reservation');
+    }
+    let registrationSteps = [];
+    let job = null;
+    try {
+      const metadata = readDeedMetadata(coin.assetId);
+      const asset = await chainAdapter.getAsset(coin.assetId);
+      const onChainMetadataHash = asset?.metadataHash || asset?.metadata_hash;
+      if (!metadata?.verified || !asset || onChainMetadataHash !== metadata.metadataHash) {
+        throw new Error('Crown Coin on-chain metadata could not be verified');
+      }
+      if (Number(await chainAdapter.getAssetBalance(coin.assetId, owner)) < 1) throw new Error('You no longer hold this Crown Coin on-chain');
+      registrationSteps = this._registrationSteps([owner, TREASURY]);
+      job = mintQueue.enqueue({
+        type: 'crown_coin_melt',
+        username: owner,
+        assetId: coin.assetId,
+        snapshot: { serial: coin.serial, username: owner, asset: coin.peggedAsset, amount: Number(coin.peggedValue), bridgeVersion: 1 },
+        meta: { name: `Melt ${coin.serial} to ${coin.peggedAsset}` },
+        steps: [
+          ...registrationSteps,
+          { key: 'lock', label: `Lock ${coin.serial} in Crown Treasury`, operation: {
+            accountIndex: 0, kind: 'transfer', assetId: coin.assetId, assetType: DEED_ASSET_TYPE,
+            from: owner, to: TREASURY, amountUnits: 1
+          }, compensate: {
+            accountIndex: 0, kind: 'transfer', assetId: coin.assetId, assetType: DEED_ASSET_TYPE,
+            from: TREASURY, to: owner, amountUnits: 1
+          } }
+        ]
+      });
+      coin.status = 'melt_pending';
+      coin.pendingJobId = job.id;
+      if (!this.saveState() || !mintQueue._saveNow()) {
+        throw new Error('Could not persist the Crown Coin melt job');
+      }
+      return { pending: true, amount: Number(coin.peggedValue), asset: coin.peggedAsset, job: mintQueue.publicJob(job) };
+    } catch (err) {
+      if (job) {
+        mintQueue.jobs = mintQueue.jobs.filter(item => item.id !== job.id);
+        mintQueue.history = mintQueue.history.filter(item => item.id !== job.id);
+        mintQueue._saveNow();
+      }
+      coin.status = 'owned';
+      delete coin.pendingJobId;
+      this.saveState();
+      registrationSteps.forEach(step => this.pendingUsernameRegistrations.delete(step.operation.username));
+      throw err;
+    }
+  }
+
+  async mintCrownCoinFromPegged({ username, serial }) {
+    const recipient = String(username || '').trim().toLowerCase();
+    const coin = this.mintLedger.flatMap(entry => entry.coins || [entry]).find(item => item.serial === String(serial || ''));
+    if (!coin || coin.status !== 'locked' || String(coin.owner || '').toLowerCase() !== TREASURY) {
+      throw new Error('Crown Treasury has no locked coin with that serial');
+    }
+    const asset = coin.peggedAsset;
+    const amount = Number(coin.peggedValue);
+    const balance = chainLedger.getPeggedBalance(recipient);
+    if (!(amount > 0) || balance[asset] < amount) throw new Error(`Insufficient ${asset} balance for this Crown Coin`);
+    coin.status = 'withdraw_pending';
+    coin.pendingOwner = recipient;
+    if (!this.saveState()) {
+      coin.status = 'locked';
+      delete coin.pendingOwner;
+      throw new Error('Could not persist the Crown Coin withdrawal reservation');
+    }
+    let registrationSteps = [];
+    let job = null;
+    try {
+      const metadata = readDeedMetadata(coin.assetId);
+      const onChainAsset = await chainAdapter.getAsset(coin.assetId);
+      const onChainMetadataHash = onChainAsset?.metadataHash || onChainAsset?.metadata_hash;
+      if (!metadata?.verified || !onChainAsset || onChainMetadataHash !== metadata.metadataHash) {
+        throw new Error('Crown Coin on-chain metadata could not be verified');
+      }
+      if (Number(await chainAdapter.getAssetBalance(coin.assetId, TREASURY)) < 1) {
+        throw new Error('Crown Coin is not held by the Crown Treasury on-chain');
+      }
+      registrationSteps = this._registrationSteps([recipient, TREASURY]);
+      job = mintQueue.enqueue({
+        type: 'crown_coin_withdraw',
+        username: recipient,
+        assetId: coin.assetId,
+        snapshot: { serial: coin.serial, username: recipient, asset, amount, bridgeVersion: 1 },
+        meta: { name: `Withdraw ${coin.serial} using ${asset}` },
+        steps: [
+          ...registrationSteps,
+          { key: 'withdraw', label: `Transfer ${coin.serial} to @${recipient}`, operation: {
+            accountIndex: 0, kind: 'transfer', assetId: coin.assetId, assetType: DEED_ASSET_TYPE,
+            from: TREASURY, to: recipient, amountUnits: 1
+          }, compensate: {
+            accountIndex: 0, kind: 'transfer', assetId: coin.assetId, assetType: DEED_ASSET_TYPE,
+            from: recipient, to: TREASURY, amountUnits: 1
+          } }
+        ]
+      });
+      coin.pendingJobId = job.id;
+      if (!this.saveState() || !mintQueue._saveNow()) {
+        throw new Error('Could not persist the Crown Coin withdrawal job');
+      }
+      chainLedger.reserveCrownCoinWithdrawal(job.id, coin.serial, recipient, asset, amount);
+      return { pending: true, amount, asset, coin: { serial: coin.serial, name: coin.name }, job: mintQueue.publicJob(job) };
+    } catch (err) {
+      if (job) {
+        const transaction = chainLedger.getCrownBridgeTransaction(job.id);
+        if (transaction?.state === 'reserved') {
+          chainLedger.refundCrownCoinWithdrawal(job.id, coin.serial, recipient, asset, amount);
+        }
+        mintQueue.jobs = mintQueue.jobs.filter(item => item.id !== job.id);
+        mintQueue.history = mintQueue.history.filter(item => item.id !== job.id);
+        mintQueue._saveNow();
+      }
+      coin.status = 'locked';
+      delete coin.pendingJobId;
+      delete coin.pendingOwner;
+      this.saveState();
+      registrationSteps.forEach(step => this.pendingUsernameRegistrations.delete(step.operation.username));
+      throw err;
+    }
+  }
+
+  getCrownTreasuryStats() {
+    const reserves = { sNUM: 0, gNUM: 0 };
+    const coins = this.mintLedger.flatMap(entry => entry.coins || [entry]);
+    for (const coin of coins) {
+      if (coin.status !== 'locked' || String(coin.owner || '').toLowerCase() !== TREASURY) continue;
+      if (coin.peggedAsset in reserves) reserves[coin.peggedAsset] += Number(coin.peggedValue) || 0;
+    }
+    return {
+      circulating: chainLedger.getPeggedSupply(),
+      reserves,
+      mintedCrownCoins: coins.filter(coin => coin.gpuBlockHeight && coin.status !== 'pending_mint').length,
+      pendingCrownCoins: coins.filter(coin => coin.gpuBlockHeight && coin.status === 'pending_mint').length
+    };
   }
 
 

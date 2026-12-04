@@ -595,6 +595,7 @@ async function main() {
       NUMISTA_CHAIN_MODE: 'simulate',
       NUMISTA_ALLOW_DEV_RPC: '1',
       NUMISTA_DISABLE_STRATUM: '1',
+      GPU_STRATUM_ENABLED: '0',
       NUMISTA_DAEMON_RPC: walletRpcUrl,
       NUMISTA_WALLET_RPC: walletRpcUrl,
       NUMISTA_NETWORK: 'testnet',

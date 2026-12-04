@@ -71,6 +71,10 @@ class UserManager {
           chainIdentity: ['pending', 'registered', 'failed'].includes(user.chainIdentity)
             ? user.chainIdentity
             : 'unregistered',
+          peggedBalances: {
+            sNUM: Math.max(0, Number(user.peggedBalances?.sNUM) || 0),
+            gNUM: Math.max(0, Number(user.peggedBalances?.gNUM) || 0)
+          },
           identityReceipt: user.identityReceipt && typeof user.identityReceipt === 'object'
             ? { ...user.identityReceipt }
             : null
@@ -117,7 +121,8 @@ class UserManager {
       password: crypto.randomBytes(18).toString('hex'),
       role: 'institution',
       createdAt: new Date().toISOString(),
-      wallet: this._emptyWallet()
+      wallet: this._emptyWallet(),
+      peggedBalances: { sNUM: 0, gNUM: 0 }
     });
   }
 
@@ -135,7 +140,8 @@ class UserManager {
       password: configuredAdminPassword,
       role: 'admin',
       createdAt: new Date().toISOString(),
-      wallet: this._emptyWallet()
+      wallet: this._emptyWallet(),
+      peggedBalances: { sNUM: 0, gNUM: 0 }
     });
   }
 
@@ -182,6 +188,7 @@ class UserManager {
       receiveAddress: null,
       miningAddress: null,
       chainIdentity: 'unregistered',
+      peggedBalances: { sNUM: 0, gNUM: 0 },
       identityReceipt: null
     };
 
@@ -283,9 +290,21 @@ class UserManager {
     if (!['unregistered', 'pending', 'registered', 'failed'].includes(status)) {
       throw new Error('Invalid chain identity status');
     }
+
     user.chainIdentity = status;
     this.save();
     return user;
+  }
+
+  setPeggedBalances(username, balances) {
+    const user = this.getUser(username);
+    if (!user) return null;
+    user.peggedBalances = {
+      sNUM: Math.max(0, Number(balances?.sNUM) || 0),
+      gNUM: Math.max(0, Number(balances?.gNUM) || 0)
+    };
+    this.save();
+    return user.peggedBalances;
   }
 
   findByAddressIndex(accountIndex, addressIndex) {

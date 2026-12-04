@@ -134,13 +134,13 @@ app.post('/api/dev/sim/tick', (req, res) => {
   res.json({ ticks });
 });
 
-app.post('/api/dev/sim/expire-auction/:id', (req, res) => {
+app.post('/api/dev/sim/expire-auction/:id', async (req, res) => {
   if (!DEV_RPC_ENABLED) return res.status(404).json({ error: 'Not found' });
   if (!requireAdmin(req, res)) return;
   const auction = gameStore.auctions.find(item => item.id === req.params.id);
   if (!auction) return res.status(404).json({ error: 'Auction not found' });
   auction.endsAt = new Date(Date.now() - 1000).toISOString();
-  gameStore.sweepExpiredAuctions();
+  await gameStore.sweepExpiredAuctions();
   const job = auction.settlementJobId ? mintQueue.getJob(auction.settlementJobId) : null;
   res.json({ auction, job: job ? mintQueue.publicJob(job) : null });
 });

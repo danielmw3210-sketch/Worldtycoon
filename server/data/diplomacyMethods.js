@@ -637,11 +637,37 @@ export class DiplomacyMethods {
   resolveWar(username, warId, resolution) {
     const war = this.wars.find(item => item.id === String(warId) && item.status === 'ACTIVE');
     if (!war) throw new Error('Active war not found');
-    const isParty = [war.attacker, war.defender].some(party => this._partyCanAct(party, username));
-    if (!isParty) throw new Error('Only a belligerent party may resolve this war');
+    const actingParty = [war.attacker, war.defender].find(party => this._partyCanAct(party, username));
+    if (!actingParty) throw new Error('Only a belligerent party may resolve this war');
     if (!['peace', 'surrender'].includes(resolution)) throw new Error('Resolution must be peace or surrender');
+    const pendingBattle = [...mintQueue.jobs, ...mintQueue.history].some(job => {
+      if (job.type !== 'battle_settlement' ||
+          ['reverted', 'failed', 'revert_failed'].includes(job.status)) return false;
+      const report = job.snapshot?.report;
+      if (!report) return false;
+      if (job.status === 'confirmed' &&
+          this.battleLog.some(battle => battle.battleId === report.battleId)) return false;
+      if (report.attackerPartyKey && report.defenderPartyKey) {
+        return (report.attackerPartyKey === war.attacker.key && report.defenderPartyKey === war.defender.key) ||
+          (report.attackerPartyKey === war.defender.key && report.defenderPartyKey === war.attacker.key);
+      }
+      const attacker = this._partyForMember(report.attacker);
+      const defender = this._partyForMember(report.defender);
+      return (attacker.key === war.attacker.key && defender.key === war.defender.key) ||
+        (attacker.key === war.defender.key && defender.key === war.attacker.key);
+    });
+    if (pendingBattle) throw new Error('Resolve all pending battle reports before ending this war');
+    const opposingParty = actingParty.key === war.attacker.key ? war.defender : war.attacker;
     war.status = resolution === 'surrender' ? 'SURRENDERED' : 'PEACE';
-    war.resolution = { type: resolution, by: cleanName(username), at: new Date().toISOString() };
+    war.winner = resolution === 'surrender' ? opposingParty.key : null;
+    war.surrenderedParty = resolution === 'surrender' ? actingParty.key : null;
+    war.resolution = {
+      type: resolution,
+      by: cleanName(username),
+      surrenderedParty: war.surrenderedParty,
+      victoriousParty: war.winner,
+      at: new Date().toISOString()
+    };
     this.scheduleSave();
     return war;
   }

@@ -79,8 +79,24 @@ assert.equal(login.result.status, 'OK');
 const { job_id: jobId, target } = login.result.job;
 assert.equal(target.length, 8);
 
-const bad = await call('login', { login: 'bogus', pass: 'x' });
+const invalidClient = net.connect(STRATUM_PORT, '127.0.0.1');
+let invalidBuf = '';
+const bad = await new Promise((resolve, reject) => {
+  invalidClient.on('data', chunk => {
+    invalidBuf += chunk.toString('utf8');
+    const newline = invalidBuf.indexOf('\n');
+    if (newline !== -1) resolve(JSON.parse(invalidBuf.slice(0, newline)));
+  });
+  invalidClient.once('error', reject);
+  invalidClient.write(JSON.stringify({
+    id: 1,
+    jsonrpc: '2.0',
+    method: 'login',
+    params: { login: 'bogus', pass: 'x' }
+  }) + '\n');
+});
 assert.ok(bad.error, 'invalid address rejected');
+invalidClient.destroy();
 
 const ok = await call('submit', { id: login.result.id, job_id: jobId, nonce: '01000000' });
 assert.equal(ok.result?.status, 'OK', JSON.stringify(ok));
@@ -108,7 +124,7 @@ assert.equal(payouts[0].toAddress, ADDR);
 assert.equal(payouts[0].amountNum, 9.8);
 
 // Difficulty maths sanity.
-assert.ok(hashMeetsDifficulty('00'.repeat(31) + '01', 1000));
+assert.ok(hashMeetsDifficulty('01' + '00'.repeat(31), 1000));
 assert.ok(!hashMeetsDifficulty('ff'.repeat(32), 2));
 
 console.log('stratum pool e2e: all checks passed');

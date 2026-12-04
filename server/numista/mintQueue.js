@@ -85,8 +85,10 @@ class MintQueue {
         jobs: this.jobs,
         history: this.history.slice(0, 200)
       }), 'utf8');
+      return true;
     } catch (err) {
       console.warn('[mint-queue] Could not save queue:', err.message);
+      return false;
     }
   }
 

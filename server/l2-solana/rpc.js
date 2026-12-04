@@ -177,6 +177,7 @@ export class L2Server {
         admin: rt.chain.treasury, adminBlockReward: this.cfg.adminBlockReward.toString(),
         tipHash: rt.chain.tipHash, validators: this.consensus.eligibleValidators().length, mempool: rt.mempool.size,
         rewardSplitBps: this.cfg.rewardSplitBps, lastAnchoredEpoch: this.consensus.lastAnchoredEpoch(),
+        faucetEnabled: this.cfg.faucet,
         ports: { rpc: this.port, stratum: this.stratum?.port },
       });
       case 'blocks': return send(rt.getBlocks(Math.min(Number(q.get('limit') ?? 20), 100), q.get('before') ? Number(q.get('before')) : Infinity));
@@ -226,7 +227,10 @@ export class L2Server {
         return send(await this.#relay(PROGRAMS.GAME, 'mintAssetNft', { owner: body.owner, name: body.name, metadataUri: body.metadataUri, attributes: body.attributes }, wait));
       }
       // Any other path is a Worldtycoon gameplay action (e.g. plots/buy, guilds/create, market/list).
-      return send(await this.#relay(PROGRAMS.GAME, 'action', { player: body.player, action: route, payload: body.payload ?? null, patch: body.patch ?? [] }, wait));
+      return send(await this.#relay(PROGRAMS.GAME, 'action', {
+        player: body.player, action: route, payload: body.payload ?? null,
+        patch: body.patch ?? [], transfers: body.transfers ?? [], nftSwaps: body.nftSwaps ?? [],
+      }, wait));
     }
 
     switch (seg[0]) {

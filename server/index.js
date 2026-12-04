@@ -36,12 +36,16 @@ import { registerDevRoutes } from './routes/devRoutes.js';
 import { registerNetworkRoutes } from './routes/networkRoutes.js';
 import { registerDiplomacyRoutes } from './routes/diplomacyRoutes.js';
 import { registerL2LayerGuard, registerL2ProxyRoutes } from './l2-adapter/routes.js';
+import { L2Client } from './l2-adapter/client.js';
+import { L2GameplayAdapter } from './l2-adapter/gameplay.js';
 import { scanAndCreditNativeDeposits } from './routes/walletRoutes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+const l2Client = new L2Client();
+const l2Gameplay = new L2GameplayAdapter({ client: l2Client });
 installAsyncRouteErrorHandling(app);
 
 app.use(cors());
@@ -63,7 +67,7 @@ app.post('/api/onramp/webhook', express.raw({ type: 'application/json', limit: '
 });
 
 app.use(express.json());
-registerL2LayerGuard(app);
+registerL2LayerGuard(app, { requireSessionUser, client: l2Client, gameplay: l2Gameplay });
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                            */
@@ -255,7 +259,7 @@ registerNetworkRoutes(app, { requireAdmin });
 registerWalletRoutes(app, { requireSessionUser, requireUser, getOrCreateReceiveAddress, walletView, atomicUnitsToDecimal, assetUnitsToNum });
 
 registerOverviewRoutes(app, { requireAdmin, atomicUnitsToDecimal });
-registerL2ProxyRoutes(app, { requireSessionUser });
+registerL2ProxyRoutes(app, { requireSessionUser, client: l2Client, gameplay: l2Gameplay });
 
 app.use('/api', (err, req, res, next) => {
   if (res.headersSent) return next(err);

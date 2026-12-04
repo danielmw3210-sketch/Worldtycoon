@@ -22,7 +22,7 @@ Numista transactions.
 | Worldtycoon game | Mainnet-aware backend and wallet integration are implemented. The server verifies configured network identity, sync status, issuer/treasury settings, and NUM asset metadata before enabling chain-backed operations. |
 | All-in-One app | Electron node, wallet, mining, and GPU-sidecar integrations and tests are in the repository. The Windows packaging script downloads and verifies pinned Numista binaries; this README does not claim a native Windows installer runtime test. |
 | GPU sidecar | SHA-256 Stratum and Crown Coin flows are implemented as game-side rewards. The GPU blocks are not Numista L1 blocks. |
-| Solana-style L2 | Experimental upstream runtime, opt-in explorer hub, authenticated account registration, and read-only proxy are present. Worldtycoon gameplay parity and interactive staking/bridge flows are not implemented; unsupported L2 gameplay requests fail closed. |
+| Solana-style L2 | Experimental isolated runtime, authenticated L2 gameplay adapter for selected actions, atomic L2-NUM/NFT marketplace operations, and interactive staking/NFT/bridge Hub are present. This is not yet full gameplay parity: unsupported API routes fail closed with HTTP 501 rather than falling through to L1. |
 
 For the upstream release and operational gates, see the [Numista release
 notes](https://github.com/danielmw3210-sketch/numstacoin/releases/tag/v1.0.0-mainnet),
@@ -138,13 +138,23 @@ RingCT privacy.
 
 The opt-in frontend flag is `VITE_ENABLE_L2_EXPERIMENT=true`. The navigation
 switcher and **Solana L2 Hub** are hidden otherwise. The Worldtycoon server
-proxies selected read-only L2 endpoints and registers a deterministic
-`numL2_...` address for each signed-in player using `L2_PLAYER_SECRET`.
-Changing `X-Game-Layer: l2` on an unsupported gameplay API returns HTTP 501
-instead of falling through to L1. Plots, settlements, resources, crafting,
-markets, guilds, wars, and Worldtycoon coin minting have not yet been migrated
-to server-side L2 validation and patches. Staking, bridge, and NFT hub views
-are monitoring/read-only; they do not submit those transactions.
+registers a deterministic `numL2_...` address for each signed-in player using
+`L2_PLAYER_SECRET`. Layer-tagged plot claims/upgrades/building/crafting,
+resource ticks and income collection, recruitment and equipment changes,
+guild membership/treasury actions, native and pegged-token transfers/listings,
+and plot/NFT listings are
+validated against L2 documents and
+committed as game patches. NFT swaps are atomic with the listing patch and
+enforce the collection's 10% creator royalty. The Hub submits player-signed
+validator staking, NFT collection/mint, and backed bridge withdrawal
+transactions; it also displays bridge backing and cooldown state.
+
+This is **not full gameplay parity**. War battle/settlement flows, treaties,
+some marketplace and coin issuance paths, and other routes not yet implemented
+by the adapter return an explicit error (HTTP 501) without reaching L1
+handlers. Do not treat the L2 mode as a production replacement for the L1
+game. The L2 bridge uses the runtime's configured L1 adapter; the default
+in-process mock does not create real L1 deposits or payouts.
 
 ### Run the isolated L2 experiment
 
@@ -171,7 +181,9 @@ GPU-prover Stratum on `0.0.0.0:3335`; firewall the Stratum port if it is not
 intended to be reachable. Its data and keys are stored under
 `server/l2-solana/data/`. Do not point L1 settings at production ports
 `48080`–`48083`, or run L2 against production L1 data. Run the isolated L2
-suite with `npm run l2:test`.
+suite with `npm run l2:test`. For local-only testing, `L2_FAUCET=true` enables
+the Hub's development faucet; those unbacked funds cannot be withdrawn through
+the L1 bridge. Keep the faucet disabled on shared or production-facing nodes.
 
 ## Quick start
 

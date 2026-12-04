@@ -99,7 +99,7 @@ export class Runtime {
     this.#putCollection({
       id: sha256hex('col', treasury, 'wt-assets'), name: 'Worldtycoon L2 Assets', symbol: 'WTY',
       creator: treasury, updateAuthority: treasury, mintAuthority: treasury,
-      royaltyBps: 500, maxSupply: '0', mutable: true, minted: 0, protocol: 'wt-assets',
+      royaltyBps: 1000, maxSupply: '0', mutable: true, minted: 0, protocol: 'wt-assets',
     });
     this.#putCollection({
       id: sha256hex('col', bridgeAuthority, 'bridge-receipts'), name: 'L1 Bridged NFTs', symbol: 'L1NFT',
@@ -284,6 +284,7 @@ export class Runtime {
       tokens: this.store.list('mint/').map(([, m]) => ({ mint: m.symbol, amount: this.tokBal(m.symbol, addr).toString() }))
         .filter((t) => t.amount !== '0'),
       nftCount: this.store.list(`own/${addr}/`).length,
+      stakingRewards: this.store.get(`stake/rewards/${addr}`) ?? '0',
       account: this.store.get(`acct/${addr}`),
     };
   }
@@ -293,6 +294,10 @@ export class Runtime {
   reward(addr, amount, reason, { emitted = true } = {}) {
     if (amount <= 0n) return;
     this.credit(addr, amount);
+    if (reason.startsWith('pos-')) {
+      const current = BigInt(this.store.get(`stake/rewards/${addr}`) ?? '0');
+      this.store.put(`stake/rewards/${addr}`, (current + amount).toString());
+    }
     if (emitted) {
       const b = this.bridgeState();
       b.emitted = (BigInt(b.emitted) + amount).toString();
@@ -453,6 +458,19 @@ export class Runtime {
           const nft = this.#ownedNft(a.mintId, a.seller);
           ctx.require(a.seller);
           ctx.require(a.buyer);
+          const price = big(a.price, 'price');
+          if (price <= 0n) fail('swap price must be positive');
+          const col = this.getCollection(nft.collectionId);
+          const royalty = (price * BigInt(col.royaltyBps)) / 10000n;
+          this.debit(a.buyer, price);
+          this.credit(col.creator, royalty);
+          this.credit(a.seller, price - royalty);
+          this.#move(nft, a.buyer, price, ctx, royalty);
+          break;
+        }
+        case 'gameSwap': {
+          if (!ctx.signers.has(this.chain.treasury)) fail('gameSwap must be relayed by the game authority');
+          const nft = this.#ownedNft(a.mintId, a.seller);
           const price = big(a.price, 'price');
           if (price <= 0n) fail('swap price must be positive');
           const col = this.getCollection(nft.collectionId);

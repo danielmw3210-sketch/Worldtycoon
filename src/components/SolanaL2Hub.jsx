@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { useGame } from '../context/GameContext';
 
 export default function SolanaL2Hub({ onClose }) {
-  const { l2ExperimentEnabled, switchGameLayer } = useGame();
+  const { l2ExperimentEnabled, switchGameLayer, user } = useGame();
   const rootRef = useRef(null);
   const switchLayerRef = useRef(switchGameLayer);
   switchLayerRef.current = switchGameLayer;
@@ -15,14 +15,14 @@ export default function SolanaL2Hub({ onClose }) {
         dispose = mountL2Experiment(
           rootRef.current,
           { VITE_ENABLE_L2_EXPERIMENT: 'true' },
-          { onLayerChange: layer => switchLayerRef.current(layer) }
+          { token: user?.token, onLayerChange: layer => switchLayerRef.current(layer) }
         );
       }
     }).catch(error => {
       if (rootRef.current) rootRef.current.textContent = `Could not load the L2 hub: ${error.message}`;
     });
     return () => dispose?.();
-  }, [l2ExperimentEnabled]);
+  }, [l2ExperimentEnabled, user?.token]);
 
   if (!l2ExperimentEnabled) return null;
 

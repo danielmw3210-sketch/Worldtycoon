@@ -35,6 +35,34 @@ export function worldtycoonProgram(rt, type, a, ctx, fail) {
       if (!/^[A-Za-z0-9_./-]{1,64}$/.test(a.action ?? '')) fail('bad action name');
       const patch = a.patch ?? [];
       if (!Array.isArray(patch) || patch.length > MAX_PATCH_OPS) fail('bad patch');
+      const transfers = a.transfers ?? [];
+      if (!Array.isArray(transfers) || transfers.length > 8) fail('bad transfers');
+      if (transfers.length && !isAuthority()) fail('only the game authority may relay game transfers');
+      for (const transfer of transfers) {
+        if (!transfer || typeof transfer.from !== 'string' || typeof transfer.to !== 'string' ||
+            !/^(L2-NUM|sNUM|gNUM)$/.test(transfer.mint ?? '') || !/^\d+$/.test(String(transfer.amount ?? ''))) {
+          fail('bad game transfer');
+        }
+        const amount = BigInt(transfer.amount);
+        if (amount <= 0n) fail('game transfer amount must be positive');
+        if (transfer.mint === 'L2-NUM') {
+          rt.debit(transfer.from, amount);
+          rt.credit(transfer.to, amount);
+        } else {
+          if (!rt.store.get(`mint/${transfer.mint}`)) fail('unknown game token');
+          const current = rt.tokBal(transfer.mint, transfer.from);
+          if (current < amount) fail(`insufficient ${transfer.mint} balance`);
+          rt.setTokBal(transfer.mint, transfer.from, current - amount);
+          rt.setTokBal(transfer.mint, transfer.to, rt.tokBal(transfer.mint, transfer.to) + amount);
+        }
+        ev({ type: 'game_transfer', ...transfer, amount: amount.toString() });
+      }
+      const nftSwaps = a.nftSwaps ?? [];
+      if (!Array.isArray(nftSwaps) || nftSwaps.length > 4) fail('bad NFT swaps');
+      if (nftSwaps.length && !isAuthority()) fail('only the game authority may relay NFT swaps');
+      for (const swap of nftSwaps) {
+        rt.programs.MetaplexNft.call(rt, 'gameSwap', swap, ctx);
+      }
       for (const op of patch) {
         if (!NS_RE.test(op.ns ?? '') || !ID_RE.test(op.id ?? '')) fail('bad document key');
         const key = dockey(op.ns, op.id);

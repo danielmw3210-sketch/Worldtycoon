@@ -1,5 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { keypairFromSecret } from '../l2-solana/crypto.js';
+import { buildTx, ix } from '../l2-solana/tx.js';
+import { PROGRAMS } from '../l2-solana/runtime.js';
 
 const PLAYER_SECRET_ENV = 'L2_PLAYER_SECRET';
 
@@ -26,6 +28,10 @@ export class L2Client {
   }
 
   playerAddress(username) {
+    return this.keypair(username).address;
+  }
+
+  keypair(username) {
     if (!this.playerSecret) {
       const error = new Error(`${PLAYER_SECRET_ENV} is required to create an L2 player address`);
       error.status = 503;
@@ -43,7 +49,7 @@ export class L2Client {
     const seed = createHmac('sha256', this.playerSecret)
       .update(`worldtycoon:l2-player:v1:${name}`)
       .digest();
-    return keypairFromSecret(seed).address;
+    return keypairFromSecret(seed);
   }
 
   async request(path, { method = 'GET', body } = {}) {
@@ -124,5 +130,45 @@ export class L2Client {
       balanceAtomic: String(balance?.result?.value ?? '0'),
       tokens: account.tokens || []
     };
+  }
+
+  async gameAction(username, action, payload, patch, transfers = [], nftSwaps = []) {
+    const { address } = await this.ensureRegistered(username);
+    return this.request(`/api/l2/game/${action}`, {
+      method: 'POST',
+      body: { player: address, action, payload, patch, transfers, nftSwaps }
+    });
+  }
+
+  async submitPlayerTransaction(username, instructions, additionalSignerNames = []) {
+    const player = this.keypair(username);
+    const additionalSigners = additionalSignerNames.map(name => this.keypair(name));
+    const latest = await this.request('/', {
+      method: 'POST',
+      body: { jsonrpc: '2.0', id: 1, method: 'getLatestBlockhash', params: [] }
+    });
+    const recentBlockhash = latest?.result?.blockhash;
+    if (!recentBlockhash) throw new Error('L2 node did not return a recent blockhash');
+    const tx = buildTx({
+      feePayer: player,
+      signers: additionalSigners,
+      instructions: instructions.map(instruction => ix(instruction.program, instruction.type, instruction.args)),
+      recentBlockhash
+    });
+    const response = await this.request('/api/l2/game/tx?wait=1', {
+      method: 'POST',
+      body: { tx }
+    });
+    if (response.result?.err) throw new Error(response.result.err);
+    return response;
+  }
+
+  async stake(username, type, args) {
+    const player = this.keypair(username);
+    if (type === 'stake_deposit') args.validator = player.address;
+    if (type === 'stake_delegate' || type === 'stake_unstake' || type === 'stake_withdraw') {
+      args.delegator = player.address;
+    }
+    return this.submitPlayerTransaction(username, [{ program: PROGRAMS.STAKE, type, args }]);
   }
 }

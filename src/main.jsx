@@ -6,9 +6,15 @@ import { installApiClient } from './apiClient.js';
 import './index.css';
 
 async function mountApplication() {
-  const apiBaseUrl = window.numistaDesktop?.getApiBaseUrl
-    ? await window.numistaDesktop.getApiBaseUrl()
-    : undefined;
+  const [apiBaseUrl, desktopNetworkMode] = window.numistaDesktop
+    ? await Promise.all([
+      window.numistaDesktop.getApiBaseUrl(),
+      window.numistaDesktop.getNetworkMode?.()
+    ])
+    : [undefined, null];
+  if (desktopNetworkMode) {
+    document.documentElement.dataset.desktopNetworkMode = desktopNetworkMode;
+  }
   installApiClient(window, apiBaseUrl);
   ReactDOM.createRoot(document.getElementById('root')).render(
     <React.StrictMode>

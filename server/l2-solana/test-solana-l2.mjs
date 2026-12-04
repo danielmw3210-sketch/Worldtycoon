@@ -153,6 +153,24 @@ consensus.start();
   })]);
   assert.match(steal.err, /not the owner/);
   assert.equal((await api('/api/l2/game/docs/plots/3:4')).level, 1);
+  const transferOwner = await post('/api/l2/game/plots/transfer', {
+    player: user.address,
+    patch: [{ ns: 'plots', id: '3:4', doc: { x: 3, y: 4, level: 1, owner: player2.address } }],
+  });
+  assert.equal(transferOwner.status, 'finalized', JSON.stringify(transferOwner));
+  assert.equal((await api('/api/l2/game/docs/plots/3:4')).owner, player2.address);
+  const formerOwnerWrite = await send([user], [ix(PROGRAMS.GAME, 'action', {
+    player: user.address, action: 'plots/former-owner-write',
+    patch: [{ ns: 'plots', id: '3:4', doc: { x: 3, y: 4, level: 99, owner: player2.address } }],
+  })]);
+  assert.match(formerOwnerWrite.err, /not the owner/);
+  assert.equal((await api('/api/l2/game/docs/plots/3:4')).level, 1);
+  const newOwnerWrite = await send([player2], [ix(PROGRAMS.GAME, 'action', {
+    player: player2.address, action: 'plots/new-owner-write',
+    patch: [{ ns: 'plots', id: '3:4', doc: { x: 3, y: 4, level: 2, owner: player2.address } }],
+  })]);
+  assert.equal(newOwnerWrite.err, null);
+  assert.equal((await api('/api/l2/game/docs/plots/3:4')).level, 2);
 
   const coin = await post('/api/l2/game/mint-nft', {
     owner: user.address, name: 'Numista Coin', attributes: { numistaCatalogId: 'N#12345', metal: 'silver', weightG: 12, year: 1921, grade: 'MS-63' },
@@ -160,7 +178,7 @@ consensus.start();
   assert.equal(coin.status, 'finalized', JSON.stringify(coin));
   const nfts = await api(`/api/l2/address/${user.address}/nfts`);
   assert.equal(nfts.find((n) => n.attributes.numistaCatalogId === 'N#12345').collectionId, rt.gameCollectionId);
-  ok('Fast L2 mode: register/plot/guild actions via /api/l2/game/* and X-Game-Layer: l2, owner enforcement, coin NFT mint');
+  ok('Fast L2 mode: register/plot/guild actions via /api/l2/game/*, independent document ownership and transferred plot ownership');
 }
 
 // ---------- 4. Metaplex-style NFT with royalties ----------

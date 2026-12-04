@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('numistaDesktop', Object.freeze({
   getApiBaseUrl: () => ipcRenderer.invoke('numista:get-api-base-url'),
+  chooseNetwork: network => ipcRenderer.invoke('allinone:choose-network', network),
+  openNetworkLoader: () => ipcRenderer.invoke('allinone:open-network-loader'),
+  getNetworkMode: () => ipcRenderer.invoke('allinone:get-network-mode'),
   getGpuSidecarStatus: () => ipcRenderer.invoke('numista:get-gpu-sidecar-status'),
   getNodeStatus: () => ipcRenderer.invoke('numista:get-node-status'),
   startNode: () => ipcRenderer.invoke('numista:start-node'),

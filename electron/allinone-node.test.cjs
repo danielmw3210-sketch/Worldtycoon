@@ -502,12 +502,16 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
 
   assert.equal(exposed.key, 'numistaDesktop');
   assert.deepEqual(Object.keys(exposed.api), [
-    'getApiBaseUrl', 'getGpuSidecarStatus', 'getNodeStatus', 'startNode', 'stopNode', 'restartNode',
+    'getApiBaseUrl', 'chooseNetwork', 'openNetworkLoader', 'getNetworkMode',
+    'getGpuSidecarStatus', 'getNodeStatus', 'startNode', 'stopNode', 'restartNode',
     'startMining', 'stopMining', 'listWallets', 'openLocalWallet',
     'createLocalWallet', 'getLocalWalletStatus', 'getOpenLocalWalletStatus',
     'getWalletSeed', 'sendLocalCoins'
   ]);
   await exposed.api.getApiBaseUrl();
+  await exposed.api.chooseNetwork('testnet');
+  await exposed.api.openNetworkLoader();
+  await exposed.api.getNetworkMode();
   await exposed.api.getGpuSidecarStatus();
   await exposed.api.getNodeStatus();
   await exposed.api.startNode();
@@ -524,6 +528,9 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
   await exposed.api.sendLocalCoins('wallet', 'password', rewardAddress, 1);
   assert.deepEqual(calls, [
     ['numista:get-api-base-url'],
+    ['allinone:choose-network', 'testnet'],
+    ['allinone:open-network-loader'],
+    ['allinone:get-network-mode'],
     ['numista:get-gpu-sidecar-status'],
     ['numista:get-node-status'],
     ['numista:start-node'],
@@ -544,6 +551,7 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
 test('All-in-One app opens the hosted game without starting the local node', async () => {
   let nodeStartCalls = 0;
   let mainLoaded = false;
+  let menuTemplate;
   class StubNodeController {
     constructor() {}
     start() { nodeStartCalls += 1; }
@@ -557,8 +565,14 @@ test('All-in-One app opens the hosted game without starting the local node', asy
       whenReady: () => Promise.resolve(),
       requestSingleInstanceLock: () => true,
       on: () => {},
+      relaunch: () => assert.fail('Unexpected network relaunch'),
       quit: () => {}
     },
+    Menu: {
+      buildFromTemplate: template => { menuTemplate = template; return template; },
+      setApplicationMenu: () => {}
+    },
+    BrowserWindow: class {},
     dialog: { showErrorBox: message => assert.fail(message) },
     ipcMain: { handle: () => {} }
   };
@@ -566,6 +580,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
     require: name => {
       if (name === 'electron') return electron;
       if (name === 'node:child_process') return { spawn: () => assert.fail('Unexpected process spawn') };
+      if (name === 'node:crypto') return require('node:crypto');
       if (name === 'node:fs') return fs;
       if (name === 'node:path') return path;
       if (name === './allinone-node.cjs') return {
@@ -573,12 +588,13 @@ test('All-in-One app opens the hosted game without starting the local node', asy
         assertAddress,
         assertWalletInput: () => {}
       };
+      if (name === './l2-runtime.cjs') return { L2RuntimeController: class {} };
       if (name === '../package.json') return { worldtycoonServerUrl: 'https://me.tail6f9a35.ts.net:10000' };
       if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => ({ cpu: {}, gpu: {} }) };
       if (name === './main.cjs') { mainLoaded = true; return {}; }
       throw new Error(`Unexpected require: ${name}`);
     },
-    process: { env: {}, resourcesPath: '/tmp/resources' },
+    process: { env: { PORT: '3000' }, argv: ['electron', 'app', '--worldtycoon-network=mainnet'], resourcesPath: '/tmp/resources' },
     __dirname,
     URL,
     console
@@ -586,4 +602,90 @@ test('All-in-One app opens the hosted game without starting the local node', asy
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(nodeStartCalls, 0);
   assert.equal(mainLoaded, true);
+  assert.match(menuTemplate[0].submenu[0].label, /Mainnet/);
+});
+
+test('network loader starts testnet with an isolated data root and L2 runtime', async () => {
+  const root = tempDirectory();
+  const handlers = new Map();
+  let loader;
+  let loadedMain = false;
+  let l2Options;
+  let l2Started = false;
+  const env = { PORT: '49300' };
+  class StubBrowserWindow {
+    constructor() {
+      this.webContents = { id: 21 };
+      this.listeners = {};
+      loader = this;
+    }
+    on(name, callback) { this.listeners[name] = callback; }
+    loadFile() { return Promise.resolve(); }
+    close() { this.listeners.closed?.(); }
+    isDestroyed() { return false; }
+    focus() {}
+  }
+  const electron = {
+    app: {
+      getPath: name => path.join(root, name),
+      isPackaged: false,
+      whenReady: () => Promise.resolve(),
+      requestSingleInstanceLock: () => true,
+      on: () => {},
+      quit: () => {}
+    },
+    BrowserWindow: StubBrowserWindow,
+    Menu: { buildFromTemplate: template => template, setApplicationMenu: () => {} },
+    dialog: { showErrorBox: message => assert.fail(message) },
+    ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }
+  };
+  try {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'allinone.cjs'), 'utf8'), {
+      require: name => {
+        if (name === 'electron') return electron;
+        if (name === 'node:child_process') return { spawn: () => assert.fail('Unexpected process spawn') };
+        if (name === 'node:crypto') return require('node:crypto');
+        if (name === 'node:fs') return fs;
+        if (name === 'node:path') return path;
+        if (name === './allinone-node.cjs') return {
+          LocalNodeController: class {},
+          assertAddress,
+          assertWalletInput: () => {}
+        };
+        if (name === './l2-runtime.cjs') return {
+          L2RuntimeController: class {
+            constructor(options) { l2Options = options; }
+            async start() { l2Started = true; }
+            async stop() { return { stopped: true }; }
+          }
+        };
+        if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
+        if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => assert.fail('Testnet must not preflight Mainnet Stratum ports') };
+        if (name === './main.cjs') { loadedMain = true; return {}; }
+        throw new Error(`Unexpected require: ${name}`);
+      },
+      process: { env, argv: ['electron', 'app'], resourcesPath: path.join(root, 'resources') },
+      __dirname,
+      URL,
+      console
+    });
+
+    await new Promise(resolve => setImmediate(resolve));
+    const choose = handlers.get('allinone:choose-network');
+    await assert.rejects(choose({ sender: { id: 99 } }, 'testnet'), /trusted loader/);
+    await choose({ sender: loader.webContents }, 'testnet');
+
+    const testnetDir = path.join(root, 'appData', 'Worldtycoon', 'l2-testnet');
+    assert.equal(l2Started, true);
+    assert.equal(l2Options.dataDir, path.join(testnetDir, 'runtime'));
+    assert.equal(env.NUMISTA_NETWORK, 'testnet');
+    assert.equal(env.NUMISTA_CHAIN_MODE, 'simulate');
+    assert.equal(env.NUMISTA_DATA_DIR, path.join(testnetDir, 'game-data'));
+    assert.equal(env.L2_RPC_URL, 'http://127.0.0.1:58899');
+    assert.match(fs.readFileSync(path.join(testnetDir, 'player-secret'), 'utf8'), /^[a-f0-9]{64}\n$/);
+    assert.equal(loadedMain, true);
+    assert.equal(fs.existsSync(path.join(root, 'userData', 'data')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

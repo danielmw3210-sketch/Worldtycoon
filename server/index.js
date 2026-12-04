@@ -45,7 +45,7 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const l2Client = new L2Client();
-const l2Gameplay = new L2GameplayAdapter({ client: l2Client });
+const l2Gameplay = new L2GameplayAdapter({ client: l2Client, isAdmin: username => userManager.isAdmin(username) });
 installAsyncRouteErrorHandling(app);
 
 app.use(cors());

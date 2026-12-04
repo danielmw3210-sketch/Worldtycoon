@@ -1,8 +1,10 @@
-const { app, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { LocalNodeController, assertAddress, assertWalletInput } = require('./allinone-node.cjs');
+const { L2RuntimeController } = require('./l2-runtime.cjs');
 const { worldtycoonServerUrl } = require('../package.json');
 const { getSidecarStatus, preflightStratumPorts } = require('./gpu-sidecar.cjs');
 
@@ -317,17 +319,13 @@ const SINGLE_INSTANCE_LOCK = app.requestSingleInstanceLock();
 if (!SINGLE_INSTANCE_LOCK) {
   app.quit();
 } else {
-  const userDataPath = app.getPath('userData');
-  const node = new LocalNodeController({
-    userDataPath,
-    isPackaged: app.isPackaged,
-    resourcesPath: process.resourcesPath
-  });
-  const walletRpc = new WalletRpcController({
-    userDataPath,
-    isPackaged: app.isPackaged,
-    resourcesPath: process.resourcesPath
-  });
+  let node;
+  let walletRpc;
+  let l2Runtime;
+  let networkMode = null;
+  let loaderWindow = null;
+  let loaderResolve = null;
+  let selectionPurpose = 'startup';
 
   function assertTrustedFrame(event) {
     if (event.senderFrame !== event.sender.mainFrame) {
@@ -346,23 +344,190 @@ if (!SINGLE_INSTANCE_LOCK) {
     });
   }
 
-  handle('numista:get-node-status', () => node.getStatus());
+  function requireMainnetMode() {
+    if (networkMode !== 'mainnet') {
+      throw new Error('Local Numista daemon and wallet controls are disabled in L2 testnet mode.');
+    }
+  }
+
+  function createNetworkLoader(purpose) {
+    selectionPurpose = purpose;
+    if (loaderWindow && !loaderWindow.isDestroyed()) {
+      loaderWindow.focus();
+      return;
+    }
+    loaderWindow = new BrowserWindow({
+      width: 820,
+      height: 560,
+      resizable: false,
+      title: 'Worldtycoon · Choose Network',
+      autoHideMenuBar: true,
+      backgroundColor: '#0b0e14',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        preload: path.join(__dirname, 'preload.cjs')
+      }
+    });
+    loaderWindow.on('closed', () => {
+      loaderWindow = null;
+      if (loaderResolve) {
+        const resolve = loaderResolve;
+        loaderResolve = null;
+        resolve(null);
+      }
+    });
+    loaderWindow.loadFile(path.join(__dirname, 'network-loader.html'));
+  }
+
+  function showNetworkLoader(purpose = 'switch') {
+    createNetworkLoader(purpose);
+    return new Promise(resolve => { loaderResolve = resolve; });
+  }
+
+  function installNetworkMenu() {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([{
+      label: 'Network',
+      submenu: [{
+        label: `Change Network… (currently ${networkMode === 'mainnet' ? 'Mainnet' : 'Testnet'})`,
+        click: () => { void showNetworkLoader('switch'); }
+      }]
+    }]));
+  }
+
+  async function activateNetwork(mode) {
+    if (!['mainnet', 'testnet'].includes(mode)) throw new Error('Choose Mainnet or Testnet.');
+    networkMode = mode;
+    process.env.WORLD_TYCOON_DESKTOP = '1';
+    process.env.NUMISTA_ALL_IN_ONE = '1';
+    process.env.WORLD_TYCOON_NETWORK_MODE = mode;
+    process.env.NUMISTA_SESSION_SECRET ||= crypto.randomBytes(32).toString('hex');
+    process.env.PORT = process.env.PORT || String(await reservePort());
+
+    if (mode === 'mainnet') {
+      const userDataPath = app.getPath('userData');
+      process.env.NUMISTA_DATA_DIR = path.join(userDataPath, 'data');
+      process.env.NUMISTA_NETWORK = 'mainnet';
+      process.env.NUMISTA_CHAIN_MODE = 'live';
+      process.env.NUMISTA_DAEMON_RPC = 'http://127.0.0.1:48081';
+      process.env.L2_RPC_URL = 'http://127.0.0.1:58899';
+      process.env.WORLD_TYCOON_SERVER_URL = worldtycoonServerUrl || process.env.WORLD_TYCOON_SERVER_URL ||
+        'https://me.tail6f9a35.ts.net:10000';
+      node = new LocalNodeController({
+        userDataPath,
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath
+      });
+      walletRpc = new WalletRpcController({
+        userDataPath,
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath
+      });
+      stratumReport = await preflightStratumPorts(process.env);
+      for (const [name, entry] of Object.entries({ cpu: stratumReport.cpu, gpu: stratumReport.gpu })) {
+        if (entry.reason) console.warn(`[desktop] ${name} Stratum listener disabled: ${entry.reason}`);
+      }
+    } else {
+      const testnetDir = path.join(app.getPath('appData'), 'Worldtycoon', 'l2-testnet');
+      const runtimeData = path.join(testnetDir, 'runtime');
+      fs.mkdirSync(testnetDir, { recursive: true, mode: 0o700 });
+      process.env.NUMISTA_DATA_DIR = path.join(testnetDir, 'game-data');
+      process.env.NUMISTA_NETWORK = 'testnet';
+      process.env.NUMISTA_CHAIN_MODE = 'simulate';
+      process.env.NUMISTA_DAEMON_RPC = 'http://127.0.0.1:58081';
+      process.env.NUMISTA_WALLET_RPC = 'http://127.0.0.1:58083';
+      process.env.L2_RPC_URL = 'http://127.0.0.1:58899';
+      process.env.WORLD_TYCOON_SERVER_URL = '';
+      process.env.L2_PLAYER_SECRET = readOrCreatePlayerSecret(testnetDir);
+      node = new LocalNodeController({
+        userDataPath: testnetDir,
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath
+      });
+      walletRpc = new WalletRpcController({
+        userDataPath: testnetDir,
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath
+      });
+      l2Runtime = new L2RuntimeController({
+        dataDir: runtimeData,
+        isPackaged: app.isPackaged,
+        resourcesPath: process.resourcesPath
+      });
+      await l2Runtime.start();
+    }
+    installNetworkMenu();
+  }
+
+  function readOrCreatePlayerSecret(directory) {
+    const secretFile = path.join(directory, 'player-secret');
+    try {
+      const secret = fs.readFileSync(secretFile, 'utf8').trim();
+      if (secret.length < 32) throw new Error('Stored L2 player secret is invalid.');
+      return secret;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    const secret = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretFile, `${secret}\n`, { flag: 'wx', mode: 0o600 });
+    return secret;
+  }
+
+  ipcMain.handle('allinone:choose-network', async (event, mode) => {
+    if (!loaderWindow || event.sender !== loaderWindow.webContents) {
+      throw new Error('Network selection is available only in the trusted loader.');
+    }
+    if (selectionPurpose === 'switch') {
+      if (mode === networkMode) {
+        loaderWindow.close();
+        return { changed: false };
+      }
+      const args = process.argv.slice(1).filter(argument => !argument.startsWith('--worldtycoon-network='));
+      args.push(`--worldtycoon-network=${mode}`);
+      app.relaunch({ args });
+      app.quit();
+      return { changed: true };
+    }
+    await activateNetwork(mode);
+    const resolve = loaderResolve;
+    loaderResolve = null;
+    loaderWindow.close();
+    resolve?.(mode);
+    return { started: true, mode };
+  });
+
+  ipcMain.handle('allinone:open-network-loader', event => {
+    assertTrustedFrame(event);
+    void showNetworkLoader('switch');
+    return { opened: true };
+  });
+  handle('allinone:get-network-mode', () => networkMode);
+
+  handle('numista:get-node-status', () => {
+    requireMainnetMode();
+    return node.getStatus();
+  });
   handle('numista:get-gpu-sidecar-status', () => getSidecarStatus(stratumReport));
-  handle('numista:get-api-base-url', () => process.env.WORLD_TYCOON_SERVER_URL);
-  handle('numista:start-node', () => node.start());
-  handle('numista:stop-node', () => node.stop());
-  handle('numista:restart-node', () => node.restart());
-  handle('numista:start-mining', (address, threads) => node.startMining(address, threads));
-  handle('numista:stop-mining', () => node.stopMining());
-  handle('numista:list-wallets', () => walletRpc.listWallets());
-  handle('numista:open-wallet', (name, password) => walletRpc.openWallet(name, password));
-  handle('numista:create-wallet', (name, password) => walletRpc.createWallet(name, password));
-  handle('numista:get-wallet-status', (name, password) => walletRpc.getWalletStatus(name, password));
-  handle('numista:get-open-wallet-status', () => walletRpc.getOpenWalletStatus());
-  handle('numista:get-recovery-seed', (name, password) => walletRpc.getWalletSeed(name, password));
-  handle('numista:get-wallet-seed', (name, password) => walletRpc.getWalletSeed(name, password));
-  handle('numista:send-num', (name, password, address, amount) =>
-    walletRpc.sendNum(name, password, address, amount));
+  handle('numista:get-api-base-url', () => networkMode === 'testnet'
+    ? `http://127.0.0.1:${process.env.PORT}`
+    : process.env.WORLD_TYCOON_SERVER_URL);
+  handle('numista:start-node', () => { requireMainnetMode(); return node.start(); });
+  handle('numista:stop-node', () => { requireMainnetMode(); return node.stop(); });
+  handle('numista:restart-node', () => { requireMainnetMode(); return node.restart(); });
+  handle('numista:start-mining', (address, threads) => { requireMainnetMode(); return node.startMining(address, threads); });
+  handle('numista:stop-mining', () => { requireMainnetMode(); return node.stopMining(); });
+  handle('numista:list-wallets', () => { requireMainnetMode(); return walletRpc.listWallets(); });
+  handle('numista:open-wallet', (name, password) => { requireMainnetMode(); return walletRpc.openWallet(name, password); });
+  handle('numista:create-wallet', (name, password) => { requireMainnetMode(); return walletRpc.createWallet(name, password); });
+  handle('numista:get-wallet-status', (name, password) => { requireMainnetMode(); return walletRpc.getWalletStatus(name, password); });
+  handle('numista:get-open-wallet-status', () => { requireMainnetMode(); return walletRpc.getOpenWalletStatus(); });
+  handle('numista:get-recovery-seed', (name, password) => { requireMainnetMode(); return walletRpc.getWalletSeed(name, password); });
+  handle('numista:get-wallet-seed', (name, password) => { requireMainnetMode(); return walletRpc.getWalletSeed(name, password); });
+  handle('numista:send-num', (name, password, address, amount) => {
+    requireMainnetMode();
+    return walletRpc.sendNum(name, password, address, amount);
+  });
 
   let stratumReport = null;
   let shutdownPromise;
@@ -372,12 +537,9 @@ if (!SINGLE_INSTANCE_LOCK) {
     event.preventDefault();
     if (!shutdownPromise) {
       shutdownPromise = Promise.all([
-        walletRpc.stop().catch(error => {
-          console.error(`Could not stop the local Numista wallet RPC cleanly: ${error.message}`);
-        }),
-        node.stop().catch(error => {
-          console.error(`Could not stop the local Numista node cleanly: ${error.message}`);
-        })
+        walletRpc?.stop().catch(error => console.error(`Could not stop the local Numista wallet RPC cleanly: ${error.message}`)),
+        node?.stop().catch(error => console.error(`Could not stop the local Numista node cleanly: ${error.message}`)),
+        l2Runtime?.stop().catch(error => console.error(`Could not stop the isolated L2 runtime cleanly: ${error.message}`))
       ]).finally(() => {
         shutdownComplete = true;
         app.quit();
@@ -386,17 +548,10 @@ if (!SINGLE_INSTANCE_LOCK) {
   });
 
   app.whenReady().then(async () => {
-    process.env.WORLD_TYCOON_DESKTOP = '1';
-    process.env.NUMISTA_ALL_IN_ONE = '1';
-    process.env.WORLD_TYCOON_SERVER_URL = worldtycoonServerUrl || process.env.WORLD_TYCOON_SERVER_URL ||
-      'https://me.tail6f9a35.ts.net:10000';
-    process.env.NUMISTA_NETWORK = 'mainnet';
-    process.env.NUMISTA_CHAIN_MODE = 'live';
-    process.env.NUMISTA_DAEMON_RPC = 'http://127.0.0.1:48081';
-    stratumReport = await preflightStratumPorts(process.env);
-    for (const [name, entry] of Object.entries({ cpu: stratumReport.cpu, gpu: stratumReport.gpu })) {
-      if (entry.reason) console.warn(`[desktop] ${name} Stratum listener disabled: ${entry.reason}`);
-    }
+    const requestedMode = process.argv.find(argument => argument.startsWith('--worldtycoon-network='))?.split('=')[1];
+    const mode = requestedMode || await showNetworkLoader('startup');
+    if (!mode) return app.quit();
+    if (requestedMode) await activateNetwork(requestedMode);
     require('./main.cjs');
   }).catch(error => {
     dialog.showErrorBox('Worldtycoon All-in-One could not start', error.message);

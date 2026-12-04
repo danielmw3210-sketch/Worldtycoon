@@ -214,6 +214,11 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
       on: (event, handler) => { appListeners[event] = handler; },
       quit: () => {}
     },
+    Menu: {
+      buildFromTemplate: template => template,
+      setApplicationMenu: () => {}
+    },
+    BrowserWindow: class {},
     dialog: { showErrorBox: message => assert.fail(message) },
     ipcMain: { handle: (channel, handler) => { handlers[channel] = handler; } }
   };
@@ -222,6 +227,7 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
       require: name => {
         if (name === 'electron') return electron;
         if (name === 'node:child_process') return { spawn: (...args) => { calls.push({ spawn: args }); return child; } };
+        if (name === 'node:crypto') return require('node:crypto');
         if (name === 'node:fs') return fs;
         if (name === 'node:path') return path;
         if (name === './allinone-node.cjs') return {
@@ -235,12 +241,13 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
             assert.equal(password, 'wallet-password');
           }
         };
+        if (name === './l2-runtime.cjs') return { L2RuntimeController: class {} };
         if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
         if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => ({ cpu: {}, gpu: {} }) };
         if (name === './main.cjs') return {};
         throw new Error(`Unexpected require: ${name}`);
       },
-      process: { env: { PORT: '49152' }, resourcesPath: path.join(root, 'resources') },
+      process: { env: { PORT: '49152' }, argv: ['electron', 'app', '--worldtycoon-network=mainnet'], resourcesPath: path.join(root, 'resources') },
       __dirname: path.dirname(require.resolve('./allinone.cjs')),
       AbortSignal,
       setTimeout,

@@ -57,8 +57,9 @@ function publicPlot(plot) {
 }
 
 export class L2GameplayAdapter {
-  constructor({ client }) {
+  constructor({ client, isAdmin = () => false }) {
     this.client = client;
+    this.isAdmin = isAdmin;
     this.plots = generateGridPlots();
     this.plotById = new Map(this.plots.map(plot => [plot.id, plot]));
   }
@@ -186,9 +187,111 @@ export class L2GameplayAdapter {
             party?.type === 'guild' && (party.members || []).some(member => member.address === address)));
       return { wars };
     }
-    if (path === '/api/treaties') return { treaties: [] };
+    if (path === '/api/treaties') {
+      const treatyDocs = await this.#docs('treaties');
+      const slot = Number((await this.client.request('/api/l2/status')).slot) || 0;
+      const expiredDocs = {};
+      const refunds = [];
+      const admin = (await this.client.request('/api/l2/status')).admin;
+      for (const treaty of treatyDocs.values()) {
+        if (['ACTIVE', 'PENDING_SIGNATURE'].includes(treaty.status) && slot >= Number(treaty.expiryBlockHeight)) {
+          treaty.status = 'EXPIRED';
+          treaty.settledAtBlock = slot;
+          for (const deposit of Object.values(treaty.deposits || {})) {
+            if (deposit.state === 'refunded' || !(Number(deposit.amount) > 0)) continue;
+            refunds.push({ mint: 'L2-NUM', from: admin, to: deposit.payer, amount: toAtomic(deposit.amount) });
+            deposit.state = 'refunded';
+          }
+          expiredDocs[`treaties:${treaty.id}`] = treaty;
+        }
+      }
+      if (Object.keys(expiredDocs).length) await this.#commit(username, address, 'treaties/expire', {}, expiredDocs, refunds);
+      const treaties = [...treatyDocs.values()].filter(treaty =>
+        treaty.parties?.some(party => this.#canActForParty(party, address)));
+      return { treaties };
+    }
+    const battleMatch = path.match(/^\/api\/wars\/([^/]+)\/battles$/);
+    if (battleMatch) {
+      const warId = decodeURIComponent(battleMatch[1]);
+      const war = await this.#doc('wars', warId);
+      if (!war || ![war.attacker, war.defender].some(party => this.#canActForParty(party, address))) {
+        throw Object.assign(new Error('War not found or party access required'), { status: 404 });
+      }
+      return { battles: [...(await this.#docs('battles')).values()]
+        .filter(battle => battle.warId === warId)
+        .slice(0, Math.min(100, Math.max(1, Number(new URL(req.originalUrl || req.path, 'http://l2').searchParams.get('limit')) || 25))) };
+    }
     if (path === '/api/leaderboard') return { players: await this.#leaderboard() };
-    if (path === '/api/auctions') return { auctions: [...(await this.#docs('listings')).values()] };
+    if (path === '/api/auctions') {
+      const listingDocs = await this.#docs('listings');
+      const expiredPatches = {};
+      const settlementTransfers = [];
+      const status = await this.client.request('/api/l2/status');
+      let settlementCount = 0;
+      for (const auction of listingDocs.values()) {
+        if (!auction.auction || auction.status !== 'active' || Date.now() < Date.parse(auction.endsAt) ||
+            settlementCount >= 10) continue;
+        settlementCount += 1;
+        if (!auction.highestBidder || !(Number(auction.currentBid) > 0)) {
+          auction.status = 'expired';
+        } else {
+          const seller = await this.#doc('players', auction.seller);
+          let settled = false;
+          if (auction.category === 'Land Plot') {
+            const plot = await this.#plot(auction.assetRef);
+            if (plot.owner === auction.seller) {
+              plot.owner = auction.highestBidder;
+              plot.ownerName = (await this.#doc('players', auction.highestBidder))?.username || null;
+              if (plot.isCastle) {
+                plot.castleOwner = auction.highestBidder;
+                plot.controller = auction.highestBidder;
+                plot.controllerName = plot.ownerName;
+              }
+              plot.marketListing = null;
+              expiredPatches[`plots:${plot.id}`] = plot;
+              settled = true;
+            }
+          } else if (auction.category === 'Peerage Title' && seller?.title === auction.assetRef) {
+            const buyer = await this.#doc('players', auction.highestBidder);
+            if (buyer) {
+              seller.title = null;
+              buyer.title = auction.assetRef;
+              expiredPatches[`players:${auction.seller}`] = seller;
+              expiredPatches[`players:${auction.highestBidder}`] = buyer;
+              settled = true;
+            }
+          } else if (['Pre-1920 Coin', 'Crown Coin'].includes(auction.category)) {
+            const coins = await this.#docs('coins');
+            const coin = [...coins.values()].find(item => (item.serial || item.id || item.mintId) === auction.assetRef);
+            if (coin?.owner === auction.seller) {
+              coin.owner = auction.highestBidder;
+              expiredPatches[`coins:${coin.id || coin.mintId || coin.serial}`] = coin;
+              settled = true;
+            }
+          }
+          if (settled) {
+            const tax = round(Number(auction.currentBid) * CONFIG.ECONOMY.SECONDARY_MARKET_TAX_RATE, 6);
+            const payout = round(Number(auction.currentBid) - tax, 6);
+            if (payout > 0) settlementTransfers.push({
+              mint: 'L2-NUM', from: status.admin, to: auction.seller, amount: toAtomic(payout)
+            });
+            auction.status = 'settled';
+            auction.buyer = auction.highestBidder;
+            auction.settledAt = new Date().toISOString();
+          } else {
+            settlementTransfers.push({
+              mint: 'L2-NUM', from: status.admin, to: auction.highestBidder, amount: toAtomic(auction.currentBid)
+            });
+            auction.status = 'failed';
+          }
+        }
+        expiredPatches[`listings:${auction.id}`] = auction;
+      }
+      if (Object.keys(expiredPatches).length) {
+        await this.#commit(username, address, 'auctions/settle', {}, expiredPatches, settlementTransfers);
+      }
+      return { auctions: [...listingDocs.values()].filter(item => item.auction === true) };
+    }
     if (path === '/api/coins/pegged-balances') {
       const profile = await this.#doc('players', address);
       return { balances: { sNUM: Number(profile?.sNUM || 0), gNUM: Number(profile?.gNUM || 0) } };
@@ -582,6 +685,164 @@ export class L2GameplayAdapter {
         response = { success: true };
       }
       docs[`guilds:${guild.id}`] = guild;
+    } else if (path === '/api/treaties') {
+      action = 'treaties/propose';
+      const proposer = await this.#resolveParty(body.partyA, username, address);
+      const counterparty = await this.#resolveParty(body.partyB, username, address);
+      if (proposer.key === counterparty.key) throw new Error('Treaty parties must be different');
+      if (!this.#canActForParty(proposer, address)) throw new Error('You may only propose on behalf of your own party');
+      const type = String(body.type || '');
+      if (type !== 'peace') throw new Error('Only peace treaties are currently supported in the L2 game adapter');
+      const durationBlocks = Math.floor(Number(body.durationBlocks));
+      if (durationBlocks < 720 || durationBlocks > 21600) throw new Error('Treaty duration must be 720–21,600 blocks');
+      const collateral = assertAmount(body.proposerDeposit ?? body.collateralNum, { min: 0.000001 });
+      await spendNum(collateral);
+      const slot = Number((await this.client.request('/api/l2/status')).slot) || 0;
+      const id = randomUUID();
+      const treaty = {
+        id, type, status: 'PENDING_SIGNATURE', parties: [proposer, counterparty],
+        signers: { [proposer.key]: address },
+        deposits: { [proposer.key]: { payer: address, amount: collateral } },
+        terms: {},
+        durationBlocks, startBlockHeight: slot, expiryBlockHeight: slot + durationBlocks,
+        createdAt: new Date().toISOString(), fulfilledBy: [], resolution: null
+      };
+      docs[`treaties:${id}`] = treaty;
+      response = { success: true, treaty };
+    } else if (/^\/api\/treaties\/[^/]+\/accept$/.test(path)) {
+      const id = decodeURIComponent(path.split('/')[3]);
+      action = 'treaties/accept';
+      const treaty = await this.#doc('treaties', id);
+      const slot = Number((await this.client.request('/api/l2/status')).slot) || 0;
+      if (!treaty || treaty.status !== 'PENDING_SIGNATURE') throw new Error('Treaty is not awaiting signature');
+      if (slot >= treaty.expiryBlockHeight) throw new Error('Treaty signing window has expired');
+      const party = treaty.parties.find(item => !Object.hasOwn(treaty.signers, item.key));
+      if (!party || !this.#canActForParty(party, address)) throw new Error('Only the counterparty may sign this treaty');
+      const collateral = assertAmount(body.collateralNum ?? 0, {
+        min: treaty.type === 'peace' ? 0.000001 : 0
+      });
+      if (collateral > 0) await spendNum(collateral);
+      treaty.signers[party.key] = address;
+      treaty.deposits[party.key] = { payer: address, amount: collateral };
+      treaty.status = 'ACTIVE';
+      treaty.acceptedAt = new Date().toISOString();
+      docs[`treaties:${id}`] = treaty;
+      response = { success: true, treaty };
+    } else if (/^\/api\/wars\/[^/]+\/battles$/.test(path)) {
+      const warId = decodeURIComponent(path.split('/')[3]);
+      const war = await this.#doc('wars', warId);
+      if (!war || war.status !== 'ACTIVE') throw new Error('Active war not found');
+      const actingParty = [war.attacker, war.defender].find(party => this.#canActForParty(party, address));
+      if (!actingParty) throw new Error('Only a belligerent party may launch a battle');
+      const armyDoc = await this.#doc('armies', address) || { items: [] };
+      const army = armyDoc.items.find(item => item.id === String(body.armyId) && item.status === 'idle');
+      if (!army) throw new Error('Choose an idle army you command');
+      const plot = await this.#plot(String(body.targetPlotId || ''));
+      if (!plot.isClaimed || plot.owner === address) throw new Error('Choose a plot controlled by the opposing party');
+      const defender = await this.#findProfileByUsername(clean(plot.ownerName));
+      const defenderParty = [war.attacker, war.defender].find(party =>
+        party.type === 'player' ? party.id === defender.address :
+          party.type === 'guild' && party.members?.some(member => member.address === defender.address));
+      if (!defenderParty || defenderParty.key === actingParty.key) throw new Error('The target plot is not controlled by the opposing belligerent');
+      const soldiers = await this.#doc('soldiers', address) || { items: [] };
+      const roster = soldiers.items.filter(item => army.soldierIds.includes(item.id) && item.armyId === army.id && Number(item.hp) > 0);
+      if (!roster.length) throw new Error('This army has no available soldiers');
+      const defenderSoldiers = await this.#doc('soldiers', defender.address) || { items: [] };
+      const defenderArmies = await this.#doc('armies', defender.address) || { items: [] };
+      const defenderArmyIds = new Set(defenderArmies.items
+        .filter(item => item.locationPlotId === plot.id && item.status === 'idle')
+        .map(item => item.id));
+      const defending = defenderSoldiers.items.filter(item => defenderArmyIds.has(item.armyId) && Number(item.hp) > 0);
+      const power = roster.reduce((sum, item) => sum + Number(item.attack || 0), 0);
+      const defense = Math.max(1, Number(plot.garrison || 0) * (plot.isCastle ? 2 : 1) +
+        Number(plot.fortificationLevel || 0) * 12 +
+        defending.reduce((sum, item) => sum + Number(item.attack || 0) + Number(item.defense || 0), 0));
+      const seed = randomUUID();
+      const attackerWins = power > defense || (power === defense && seed.charCodeAt(0) % 2 === 0);
+      const damage = Math.max(5, Math.floor(power * (attackerWins ? 0.6 : 0.4)));
+      plot.health = Math.max(0, Number(plot.health ?? (plot.isCastle ? 1000 : 100)) - damage);
+      if (attackerWins) {
+        for (const soldier of defending) soldier.hp = Math.max(0, Number(soldier.hp) - Math.max(1, Math.ceil(damage / Math.max(1, defending.length))));
+      } else {
+        for (const soldier of roster) soldier.hp = Math.max(0, Number(soldier.hp) - Math.max(1, Math.ceil(damage / roster.length)));
+      }
+      const captured = attackerWins && plot.health === 0 && defending.every(item => Number(item.hp) <= 0);
+      if (captured) {
+        plot.owner = address;
+        plot.ownerName = username;
+        plot.controller = address;
+        plot.controllerName = username;
+      }
+      army.status = 'idle';
+      army.lastBattleAt = new Date().toISOString();
+      const battleId = randomUUID();
+      const battle = {
+        battleId, warId, attacker: address, defender: defender.address, armyId: army.id,
+        plotId: plot.id, attackerPower: power, defenderPower: defense, damage,
+        attackerWon: attackerWins, captured, at: army.lastBattleAt
+      };
+      const attackerSide = war.attacker.key === actingParty.key ? 'attacker' : 'defender';
+      if (attackerWins) war.score[attackerSide].battlesWon += 1;
+      else war.score[attackerSide === 'attacker' ? 'defender' : 'attacker'].battlesWon += 1;
+      if (captured) war.score[attackerSide].plotsCaptured += 1;
+      action = 'wars/battle';
+      docs[`wars:${warId}`] = war;
+      docs[`battles:${battleId}`] = battle;
+      docs[`plots:${plot.id}`] = plot;
+      docs[`armies:${address}`] = armyDoc;
+      docs[`soldiers:${address}`] = soldiers;
+      docs[`soldiers:${defender.address}`] = defenderSoldiers;
+      response = { success: true, battle, plot: publicPlot(plot), war };
+    } else if (path === '/api/mint/issue') {
+      action = 'coins/legacy-issue';
+      if (!this.isAdmin(username)) throw Object.assign(new Error('Only an administrator can strike coins'), { status: 403 });
+      const plot = await this.#plot(String(body.mintPlotId || ''));
+      const metal = String(body.metal || '');
+      const weightGrams = Number(body.weightGrams);
+      if (!plot.isClaimed || plot.building?.category !== 'mint') throw new Error('Selected plot is not a mint');
+      if (plot.building.metal !== metal) throw new Error(`This mint strikes ${plot.building.metal}, not ${metal}`);
+      if (!Number.isFinite(weightGrams) || weightGrams <= 0 || weightGrams > 1000) throw new Error('Enter a valid coin weight in grams (maximum 1000g)');
+      const purity = Math.min(0.9999, Math.max(0.5, Number(body.purity) || 0.999));
+      const fee = round(weightGrams * (CONFIG.ECONOMY.MINT_FEE_PER_GRAM?.[metal] ?? 0.1), 6);
+      const mintId = `NUM-${metal.toUpperCase()}-${randomUUID().slice(0, 8)}`;
+      const collectionTx = await this.hubAction('collection-create', username, {
+        name: 'Numista Legacy Coins', symbol: 'NUMCOIN', maxSupply: '0'
+      });
+      const collectionId = collectionTx.collection.id;
+      const minted = await this.hubAction('nft-mint', username, {
+        collectionId, name: mintId, metadataUri: '',
+        attributes: {
+          catalogId: mintId, metal, weightGrams, purity,
+          mintPlotId: plot.id, mintLabel: plot.label, mintedBy: username
+        }
+      });
+      const coin = {
+        ...minted.coin, id: minted.nft.mintId, mintId: minted.nft.mintId,
+        serial: mintId, metal, weightGrams, purity,
+        mintPlotId: plot.id, mintLabel: plot.label, mintedBy: username, fee,
+        owner: address, createdAt: new Date().toISOString(), l2: true
+      };
+      docs[`coins:${coin.id}`] = coin;
+      if (fee > 0) {
+        const feeRecipient = plot.owner !== address ? plot.owner : (await this.client.request('/api/l2/status')).admin;
+        if (await this.#balance(address) < BigInt(toAtomic(fee))) throw new Error('Insufficient L2-NUM for the minting fee');
+        transfers.push({ mint: 'L2-NUM', from: address, to: feeRecipient, amount: toAtomic(fee) });
+      }
+      response = { success: true, coin, nft: minted.nft, fee, pending: false };
+    } else if (path === '/api/mint/predecimal') {
+      action = 'coins/predecimal-issue';
+      const amountNum = assertAmount(body.amountNum, { min: 0.05, max: 10000 });
+      const catalogId = `predecimal-${randomUUID()}`;
+      const collectionTx = await this.hubAction('collection-create', username, {
+        name: 'Numista Pre-Decimal Coins', symbol: 'PRE1920', maxSupply: '0'
+      });
+      const minted = await this.hubAction('nft-mint', username, {
+        collectionId: collectionTx.collection.id,
+        name: `Pre-1920 assortment (${amountNum} NUM)`, metadataUri: '',
+        attributes: { catalogId, weightGrams: 1, purity: 0.925, amountNum, mintPlotId: body.mintPlotId || 'ROYAL_MINT_LONDON' }
+      });
+      await spendNum(amountNum);
+      response = { success: true, pending: false, batch: { ...minted.coin, amountNum }, coins: [minted.coin], nft: minted.nft };
     } else if (path === '/api/wars') {
       action = 'wars/declare';
       const attacker = await this.#resolveParty(body.attacker, username, address);
@@ -594,8 +855,35 @@ export class L2GameplayAdapter {
            (war.attacker.key === defender.key && war.defender.key === attacker.key)))) {
         throw new Error('An active war already exists between these parties');
       }
-      const id = randomUUID();
       const slot = Number((await this.client.request('/api/l2/status')).slot) || 0;
+      const blockingTreaties = [...(await this.#docs('treaties')).values()].filter(treaty =>
+        treaty.type === 'peace' && treaty.status === 'ACTIVE' &&
+        Number(treaty.expiryBlockHeight) > slot &&
+        treaty.parties.some(party => party.key === attacker.key) &&
+        treaty.parties.some(party => party.key === defender.key));
+      if (blockingTreaties.length) {
+        const forfeiture = round(blockingTreaties.reduce((sum, treaty) =>
+          sum + Number(treaty.deposits?.[attacker.key]?.amount || 0), 0), 6);
+        if (!body.breakTreaty || Math.abs(Number(body.confirmedForfeitNum) - forfeiture) > 0.000001) {
+          throw new Error(`An active Peace Treaty blocks war; confirm breakTreaty and the exact forfeiture amount (${forfeiture} NUM)`);
+        }
+        for (const treaty of blockingTreaties) {
+          treaty.status = 'BREACHED';
+          treaty.breachedBy = attacker.key;
+          treaty.breachedAtBlock = slot;
+          const otherParty = treaty.parties.find(party => party.key !== attacker.key);
+          const otherDeposit = treaty.deposits?.[otherParty?.key];
+          if (otherDeposit && otherDeposit.state !== 'refunded' && Number(otherDeposit.amount) > 0) {
+            transfers.push({
+              mint: 'L2-NUM', from: (await this.client.request('/api/l2/status')).admin,
+              to: otherDeposit.payer, amount: toAtomic(otherDeposit.amount)
+            });
+            otherDeposit.state = 'refunded';
+          }
+          docs[`treaties:${treaty.id}`] = treaty;
+        }
+      }
+      const id = randomUUID();
       const war = {
         id, status: 'ACTIVE', attacker, defender, declaredAt: new Date().toISOString(),
         declaredBlock: slot, createdBy: address, score: {
@@ -683,6 +971,103 @@ export class L2GameplayAdapter {
       };
       docs[`wars:${id}`] = war;
       response = { success: true, war, reparation };
+    } else if (path === '/api/auctions/create') {
+      action = 'auctions/create';
+      const category = String(body.category || 'Land Plot');
+      const assetRef = String(body.assetRef || '').trim();
+      const startingBid = round(assertAmount(body.startingBid, { min: 0.05 }), 6);
+      const buyoutPrice = Number(body.buyoutPrice) > 0 ? round(assertAmount(body.buyoutPrice, { min: startingBid }), 6) : null;
+      const durationHours = Number(body.durationHours);
+      if (!assetRef || !['Land Plot', 'Pre-1920 Coin', 'Crown Coin', 'Peerage Title'].includes(category)) throw new Error('Choose a supported marketplace asset');
+      if (!Number.isFinite(durationHours) || durationHours < 1 || durationHours > 168) throw new Error('Auction duration must be 1–168 hours');
+      if (buyoutPrice !== null && buyoutPrice < startingBid) throw new Error('Buyout must be at least the starting bid');
+      const auctions = [...(await this.#docs('listings')).values()];
+      if (auctions.some(item => item.auction && item.status === 'active' && item.category === category && item.assetRef === assetRef)) {
+        throw new Error('This asset already has an active auction');
+      }
+      if (category === 'Land Plot') {
+        const plot = await this.#plot(assetRef);
+        if (!plot.isClaimed || plot.owner !== address || plot.marketListing) throw new Error('You do not own an available plot for auction');
+      } else if (category === 'Peerage Title') {
+        if (playerDoc.title !== assetRef) throw new Error('You do not own this peerage title');
+      } else {
+        const coins = await this.#docs('coins');
+        const coin = [...coins.values()].find(item => (item.serial || item.id || item.mintId) === assetRef);
+        if (!coin || coin.owner !== address || category === 'Crown Coin' && coin.status !== 'owned') throw new Error('You do not own this minted coin');
+      }
+      const id = randomUUID();
+      const auction = {
+        id, auction: true, category, assetRef,
+        title: String(body.title || category).trim().slice(0, 100),
+        seller: address, sellerName: username, startingBid, currentBid: 0,
+        buyoutPrice, highestBidder: null, status: 'active',
+        createdAt: new Date().toISOString(),
+        endsAt: new Date(Date.now() + durationHours * 3600000).toISOString()
+      };
+      docs[`listings:${id}`] = auction;
+      response = { success: true, auction };
+    } else if (/^\/api\/auctions\/[^/]+\/(bid|buyout)$/.test(path)) {
+      const [, id, operation] = path.match(/^\/api\/auctions\/([^/]+)\/(bid|buyout)$/);
+      const auction = await this.#doc('listings', decodeURIComponent(id));
+      if (!auction?.auction || auction.status !== 'active' || Date.now() >= Date.parse(auction.endsAt)) throw new Error('This auction listing has expired');
+      if (auction.seller === address) throw new Error(`You cannot ${operation} your own listing`);
+      const seller = await this.#doc('players', auction.seller);
+      if (!seller?.username) throw new Error('Auction seller account is unavailable');
+      let gross;
+      if (operation === 'bid') {
+        gross = round(assertAmount(body.amount, { min: 0.05 }), 6);
+        if (gross <= Number(auction.currentBid || 0)) throw new Error(`Bid must exceed current highest bid (${auction.currentBid} NUM)`);
+      } else {
+        if (!auction.buyoutPrice) throw new Error('This listing does not have an instant buyout price');
+        if (auction.highestBidder) throw new Error('Buyout is unavailable after a bid has been placed');
+        gross = Number(auction.buyoutPrice);
+      }
+      const admin = (await this.client.request('/api/l2/status')).admin;
+      if (operation === 'bid') {
+        transfers.push({ mint: 'L2-NUM', from: address, to: admin, amount: toAtomic(gross) });
+        if (auction.highestBidder && Number(auction.currentBid) > 0) {
+          transfers.push({ mint: 'L2-NUM', from: admin, to: auction.highestBidder, amount: toAtomic(auction.currentBid) });
+        }
+        auction.highestBidder = address;
+        auction.currentBid = gross;
+        auction.status = 'active';
+        action = 'auctions/bid';
+        response = { success: true, auction };
+      } else {
+        const tax = round(gross * CONFIG.ECONOMY.SECONDARY_MARKET_TAX_RATE, 6);
+        transfers.push({ mint: 'L2-NUM', from: address, to: seller.username ? auction.seller : address, amount: toAtomic(gross - tax) });
+        if (tax > 0) transfers.push({ mint: 'L2-NUM', from: address, to: admin, amount: toAtomic(tax) });
+        if (auction.category === 'Land Plot') {
+          const plot = await this.#plot(auction.assetRef);
+          if (plot.owner !== auction.seller) throw new Error('Auction plot ownership changed before settlement');
+          plot.owner = address;
+          plot.ownerName = username;
+          if (plot.isCastle) {
+            plot.castleOwner = address;
+            plot.controller = address;
+            plot.controllerName = username;
+          }
+          plot.marketListing = null;
+          docs[`plots:${plot.id}`] = plot;
+        } else if (auction.category === 'Peerage Title') {
+          if (seller.title !== auction.assetRef) throw new Error('Auction title ownership changed before settlement');
+          seller.title = null;
+          playerDoc.title = auction.assetRef;
+          docs[`players:${auction.seller}`] = seller;
+        } else {
+          const coins = await this.#docs('coins');
+          const coin = [...coins.values()].find(item => (item.serial || item.id || item.mintId) === auction.assetRef);
+          if (!coin || coin.owner !== auction.seller) throw new Error('Auction coin ownership changed before settlement');
+          coin.owner = address;
+          docs[`coins:${coin.id || coin.mintId || coin.serial}`] = coin;
+        }
+        auction.status = 'settled';
+        auction.buyer = address;
+        auction.settledAt = new Date().toISOString();
+        action = 'auctions/buyout';
+        response = { success: true, auction, tax };
+      }
+      docs[`listings:${auction.id}`] = auction;
     } else if (/^\/api\/coins\/transfer-pegged$/.test(path)) {
       action = 'coins/transfer';
       const asset = String(body.asset || '');

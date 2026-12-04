@@ -49,7 +49,7 @@ test('registers a player on the isolated L2 node idempotently', async t => {
 
   const app = express();
   app.use(express.json());
-  const gameplay = new L2GameplayAdapter({ client });
+  const gameplay = new L2GameplayAdapter({ client, isAdmin: username => username === 'test_player' });
   const requireSessionUser = req => String(req.headers['x-test-user'] || 'test_player');
   registerL2LayerGuard(app, { requireSessionUser, client, gameplay });
   registerL2ProxyRoutes(app, { requireSessionUser, client, gameplay });
@@ -85,7 +85,7 @@ test('executes plot, NFT and guild actions only in the isolated L2 state', async
     rpcUrl: `http://127.0.0.1:${node.rpc.port}`,
     playerSecret: 'c'.repeat(64)
   });
-  const gameplay = new L2GameplayAdapter({ client });
+  const gameplay = new L2GameplayAdapter({ client, isAdmin: username => username === 'test_player' });
   const requireSessionUser = req => String(req.headers['x-test-user'] || 'test_player');
   const app = express();
   app.use(express.json());
@@ -180,6 +180,130 @@ test('executes plot, NFT and guild actions only in the isolated L2 state', async
   });
   assert.equal(surrenderResponse.status, 200);
   assert.equal((await client.request(`/api/l2/game/docs/wars/${encodeURIComponent(war.id)}`)).status, 'SURRENDERED');
+
+  await client.request('/', {
+    method: 'POST',
+    body: { jsonrpc: '2.0', id: 1, method: 'requestAirdrop', params: [buyer.address, '1000000000000000'] }
+  });
+  const treatyResponse = await fetch(`${base}/api/treaties`, {
+    method: 'POST', headers, body: JSON.stringify({
+      partyA: { type: 'player', id: 'test_player' },
+      partyB: { type: 'player', id: 'buyer_player' },
+      type: 'peace', durationBlocks: 720, proposerDeposit: 0.5
+    })
+  });
+  assert.equal(treatyResponse.status, 200, await treatyResponse.clone().text());
+  const treaty = (await treatyResponse.json()).treaty;
+  const acceptTreaty = await fetch(`${base}/api/treaties/${encodeURIComponent(treaty.id)}/accept`, {
+    method: 'POST', headers: { ...headers, 'x-test-user': 'buyer_player' },
+    body: JSON.stringify({ collateralNum: 0.5 })
+  });
+  assert.equal(acceptTreaty.status, 200, await acceptTreaty.clone().text());
+  assert.equal((await client.request(`/api/l2/game/docs/treaties/${encodeURIComponent(treaty.id)}`)).status, 'ACTIVE');
+
+  const auctionResponse = await fetch(`${base}/api/auctions/create`, {
+    method: 'POST', headers, body: JSON.stringify({
+      category: 'Land Plot', assetRef: plotId, startingBid: 0.1, buyoutPrice: 0.3, durationHours: 1
+    })
+  });
+  assert.equal(auctionResponse.status, 200, await auctionResponse.clone().text());
+  const auction = (await auctionResponse.json()).auction;
+  const bidResponse = await fetch(`${base}/api/auctions/${encodeURIComponent(auction.id)}/bid`, {
+    method: 'POST', headers: { ...headers, 'x-test-user': 'buyer_player' },
+    body: JSON.stringify({ amount: 0.2 })
+  });
+  assert.equal(bidResponse.status, 200, await bidResponse.clone().text());
+  assert.equal((await client.request(`/api/l2/game/docs/listings/${encodeURIComponent(auction.id)}`)).currentBid, 0.2);
+
+  const titleResponse = await fetch(`${base}/api/titles/buy`, {
+    method: 'POST', headers, body: JSON.stringify({ titleKey: 'baron' })
+  });
+  assert.equal(titleResponse.status, 200, await titleResponse.clone().text());
+  const recruitResponse = await fetch(`${base}/api/army/recruit`, {
+    method: 'POST', headers, body: JSON.stringify({ unitType: 'levy', count: 2 })
+  });
+  assert.equal(recruitResponse.status, 200, await recruitResponse.clone().text());
+  const recruits = (await recruitResponse.json()).army.soldiers;
+  const armyResponse = await fetch(`${base}/api/army/create`, {
+    method: 'POST', headers, body: JSON.stringify({ name: 'L2 Test Army', soldierIds: recruits.map(item => item.id) })
+  });
+  assert.equal(armyResponse.status, 200, await armyResponse.clone().text());
+  const army = (await armyResponse.json()).army;
+  const defenderPlotId = generateGridPlots()[1].id;
+  for (let i = 0; i < 5; i++) {
+    await client.request('/', {
+      method: 'POST',
+      body: { jsonrpc: '2.0', id: 1, method: 'requestAirdrop', params: [buyer.address, '1000000000000000'] }
+    });
+  }
+  const defenderClaim = await fetch(`${base}/api/plots/${encodeURIComponent(defenderPlotId)}/claim`, {
+    method: 'POST', headers: { ...headers, 'x-test-user': 'buyer_player' }, body: JSON.stringify({})
+  });
+  assert.equal(defenderClaim.status, 200, await defenderClaim.clone().text());
+
+  const blockedWar = await fetch(`${base}/api/wars`, {
+    method: 'POST', headers, body: JSON.stringify({
+      attacker: { type: 'player', id: 'test_player' },
+      defender: { type: 'player', id: 'buyer_player' }
+    })
+  });
+  assert.equal(blockedWar.status, 400);
+  const brokenWar = await fetch(`${base}/api/wars`, {
+    method: 'POST', headers, body: JSON.stringify({
+      attacker: { type: 'player', id: 'test_player' },
+      defender: { type: 'player', id: 'buyer_player' },
+      breakTreaty: true, confirmedForfeitNum: 0.5
+    })
+  });
+  assert.equal(brokenWar.status, 200, await brokenWar.clone().text());
+  const battleWar = (await brokenWar.json()).war;
+  const battleResponse = await fetch(`${base}/api/wars/${encodeURIComponent(battleWar.id)}/battles`, {
+    method: 'POST', headers, body: JSON.stringify({ armyId: army.id, targetPlotId: defenderPlotId })
+  });
+  assert.equal(battleResponse.status, 200, await battleResponse.clone().text());
+  const battle = (await battleResponse.json()).battle;
+  assert.ok(battle.battleId);
+  assert.equal((await client.request(`/api/l2/game/docs/battles/${encodeURIComponent(battle.battleId)}`)).warId, battleWar.id);
+  assert.equal((await client.request(`/api/l2/game/docs/wars/${encodeURIComponent(battleWar.id)}`)).score.attacker.battlesWon +
+    (await client.request(`/api/l2/game/docs/wars/${encodeURIComponent(battleWar.id)}`)).score.defender.battlesWon, 1);
+
+  const expiredAuction = await client.request(`/api/l2/game/docs/listings/${encodeURIComponent(auction.id)}`);
+  expiredAuction.endsAt = new Date(Date.now() - 1000).toISOString();
+  await client.gameAction('test_player', 'test/expire-auction', {}, [
+    { ns: 'listings', id: auction.id, doc: expiredAuction }
+  ]);
+  const settleAuctions = await fetch(`${base}/api/auctions`, { headers });
+  assert.equal(settleAuctions.status, 200, await settleAuctions.clone().text());
+  assert.equal((await client.request(`/api/l2/game/docs/listings/${encodeURIComponent(auction.id)}`)).status, 'settled');
+  assert.equal((await client.request(`/api/l2/game/docs/plots/${encodeURIComponent(plotId)}`)).owner, buyer.address);
+
+  const mintPlot = await client.request(`/api/l2/game/docs/plots/${encodeURIComponent(plotId)}`);
+  mintPlot.building = { type: 'gold_mint', category: 'mint', metal: 'gold', level: 1 };
+  await client.gameAction('test_player', 'test/setup-mint', {}, [
+    { ns: 'plots', id: plotId, doc: mintPlot }
+  ]);
+  const coinResponse = await fetch(`${base}/api/mint/issue`, {
+    method: 'POST', headers, body: JSON.stringify({ metal: 'gold', weightGrams: 1, purity: 0.9, mintPlotId: plotId })
+  });
+  assert.equal(coinResponse.status, 200, await coinResponse.clone().text());
+  const issuedCoin = (await coinResponse.json()).coin;
+  assert.ok(issuedCoin.mintId);
+  assert.equal((await client.request(`/api/l2/game/docs/coins/${encodeURIComponent(issuedCoin.mintId)}`)).owner, account.address);
+
+  const buyoutAuctionResponse = await fetch(`${base}/api/auctions/create`, {
+    method: 'POST', headers, body: JSON.stringify({
+      category: 'Peerage Title', assetRef: 'Baron / Baroness',
+      startingBid: 0.1, buyoutPrice: 0.5, durationHours: 1
+    })
+  });
+  assert.equal(buyoutAuctionResponse.status, 200, await buyoutAuctionResponse.clone().text());
+  const buyoutAuction = (await buyoutAuctionResponse.json()).auction;
+  const buyoutResponse = await fetch(`${base}/api/auctions/${encodeURIComponent(buyoutAuction.id)}/buyout`, {
+    method: 'POST', headers: { ...headers, 'x-test-user': 'buyer_player' }, body: JSON.stringify({})
+  });
+  assert.equal(buyoutResponse.status, 200, await buyoutResponse.clone().text());
+  assert.equal((await client.request(`/api/l2/game/docs/listings/${encodeURIComponent(buyoutAuction.id)}`)).status, 'settled');
+  assert.equal((await client.request(`/api/l2/game/docs/players/${encodeURIComponent(account.address)}`)).title, null);
   assert.equal(l1Writes, 0);
 });
 

@@ -40,6 +40,13 @@ export default function Navbar() {
     l2ExperimentEnabled
   } = useGame();
   const [collectingAll, setCollectingAll] = React.useState(false);
+  const [desktopNetworkMode, setDesktopNetworkMode] = React.useState('mainnet');
+
+  React.useEffect(() => {
+    window.numistaDesktop?.getNetworkMode?.()
+      .then(mode => { if (mode === 'mainnet' || mode === 'testnet') setDesktopNetworkMode(mode); })
+      .catch(error => console.warn('Could not read desktop network mode:', error.message));
+  }, []);
 
   return (
     <header className="relative z-40 bg-[#0d1521]/95 backdrop-blur-md border-b border-amber-900/30 px-4 py-2.5 shadow-xl shadow-black/20">
@@ -80,6 +87,17 @@ export default function Navbar() {
                     Solana L2 Hub
                   </button>
                 </div>
+              )}
+              {window.numistaDesktop?.openNetworkLoader && (
+                <button
+                  type="button"
+                  onClick={() => window.numistaDesktop.openNetworkLoader().catch(error =>
+                    addToast(error.message || 'Could not open network selection.', 'error'))}
+                  className="rounded-full border border-slate-700 bg-[#161d2a] px-2.5 py-1 text-[10px] font-bold text-slate-200 hover:border-cyan-600 hover:text-cyan-200"
+                  title="Restart the desktop app on another network"
+                >
+                  Network: {desktopNetworkMode === 'testnet' ? 'Testnet' : 'Mainnet'} · Switch
+                </button>
               )}
             </div>
             

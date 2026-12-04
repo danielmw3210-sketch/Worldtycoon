@@ -15,20 +15,23 @@ if (serverUrl.protocol !== 'https:' || serverUrl.username || serverUrl.password 
 }
 
 const binaryDir = path.join(__dirname, 'resources', 'bin', 'win');
-for (const name of ['monerod.exe', 'monero-wallet-cli.exe', 'monero-wallet-rpc.exe']) {
-  if (!fs.existsSync(path.join(binaryDir, name))) {
-    throw new Error(`Missing ${name}; populate resources/bin/win before building the All-in-One installer.`);
-  }
+const bundledBinaries = ['monerod.exe', 'monero-wallet-cli.exe', 'monero-wallet-rpc.exe']
+  .every(name => fs.existsSync(path.join(binaryDir, name)));
+if (!bundledBinaries) {
+  console.warn('Numista Windows binaries are not all staged; packaging the self-contained game and experimental L2 runtime without local Mainnet node tools.');
 }
 
 module.exports = {
   appId: 'com.worldtycoon.allinone',
   productName: 'Worldtycoon All-in-One',
   directories: { output: 'steam-build/allinone' },
+  asarUnpack: ['server/l2-solana/**/*'],
   files: [
     'dist/**/*',
     'electron/**/*',
     '!electron/**/*.test.cjs',
+    '!electron/**/*.test.js',
+    'server/l2-solana/**/*',
     'server/**/*',
     'src/components/sprites.js',
     'src/utils/numistaAddress.js',
@@ -38,11 +41,11 @@ module.exports = {
     'public/assets/**/*',
     'package.json'
   ],
-  extraResources: [{
+  extraResources: bundledBinaries ? [{
     from: 'resources/bin/win',
     to: 'bin/win',
     filter: ['monerod.exe', 'monero-wallet-cli.exe', 'monero-wallet-rpc.exe', '*.dll']
-  }],
+  }] : [],
   extraMetadata: {
     main: 'electron/allinone.cjs',
     worldtycoonServerUrl: serverUrl.origin

@@ -22,7 +22,7 @@ Numista transactions.
 | Worldtycoon game | Mainnet-aware backend and wallet integration are implemented. The server verifies configured network identity, sync status, issuer/treasury settings, and NUM asset metadata before enabling chain-backed operations. |
 | All-in-One app | Electron node, wallet, mining, and GPU-sidecar integrations and tests are in the repository. The Windows packaging script downloads and verifies pinned Numista binaries; this README does not claim a native Windows installer runtime test. |
 | GPU sidecar | SHA-256 Stratum and Crown Coin flows are implemented as game-side rewards. The GPU blocks are not Numista L1 blocks. |
-| Solana-style L2 | Experimental isolated runtime, authenticated L2 gameplay adapter for selected actions, atomic L2-NUM/NFT marketplace operations, and interactive staking/NFT/bridge Hub are present. This is not yet full gameplay parity: unsupported API routes fail closed with HTTP 501 rather than falling through to L1. |
+| Solana-style L2 | Experimental isolated runtime and authenticated rules adapter. Selected battle, peace-treaty, auction, and administrator coin-issuance actions now commit to L2 documents. This is still not full gameplay parity; unsupported or incomplete actions fail closed rather than falling through to L1. |
 
 For the upstream release and operational gates, see the [Numista release
 notes](https://github.com/danielmw3210-sketch/numstacoin/releases/tag/v1.0.0-mainnet),
@@ -120,12 +120,25 @@ Numista node, create/open local wallets, display balances, send confirmed NUM,
 and start local CPU mining after the node synchronizes. The GPU sidecar port is
 preflighted and its status is exposed over IPC.
 
-On Windows, the All-in-One packaging script stages the Numista daemon, wallet
-CLI, wallet RPC, and runtime dependencies from the pinned upstream release. It
-checks the archive hash and verifies that the binaries support the Numista
-mainnet selector before packaging. The app binds daemon RPC to loopback
-`48081`; its bundled wallet RPC uses loopback `48084`. Do not expose either
-service publicly.
+At launch, the All-in-One app presents a network loader. **Mainnet · Live**
+uses the configured hosted Worldtycoon service and the standard application
+data folder. **Testnet · L1 mock + Solana L2** starts an isolated game-data
+folder at `%APPDATA%/Worldtycoon/l2-testnet` on Windows, launches the bundled
+L2 runtime on loopback `58899` with GPU prover Stratum on `3335`, and starts
+the game directly in L2 mode. Use the top-bar **Network: … · Switch** control
+or the **Network** menu to restart into the other mode. Testnet-only server
+data, runtime state, keys, and player-address secret are separate from
+Mainnet.
+
+The All-in-One testnet option currently uses the L2 runtime's in-process mock
+L1 adapter. It does **not** launch a Numista L1 fork on `58080`–`58083`, create
+real L1 backing, or make bridge deposits/withdrawals real. The L2 UI indicates
+the experiment is transparent and unbacked. Mainnet node tools are disabled
+while Testnet is selected. If Windows daemon/wallet binaries are already
+staged in `resources/bin/win`, the package includes them; otherwise the
+installer is still buildable, but local Mainnet node/wallet controls require
+those binaries. Keep any Mainnet RPC and GPU ports private and never expose
+them publicly.
 
 ## Experimental Solana-style Layer 2
 
@@ -142,19 +155,23 @@ registers a deterministic `numL2_...` address for each signed-in player using
 `L2_PLAYER_SECRET`. Layer-tagged plot claims/upgrades/building/crafting,
 resource ticks and income collection, recruitment and equipment changes,
 guild membership/treasury actions, native and pegged-token transfers/listings,
-and plot/NFT listings are
+plot/NFT listings, war declarations and immediate battle outcomes, peace
+treaty signing/collateral, and auction bidding/buyout/expiry settlement are
 validated against L2 documents and
 committed as game patches. NFT swaps are atomic with the listing patch and
 enforce the collection's 10% creator royalty. The Hub submits player-signed
 validator staking, NFT collection/mint, and backed bridge withdrawal
 transactions; it also displays bridge backing and cooldown state.
 
-This is **not full gameplay parity**. War battle/settlement flows, treaties,
-some marketplace and coin issuance paths, and other routes not yet implemented
-by the adapter return an explicit error (HTTP 501) without reaching L1
-handlers. Do not treat the L2 mode as a production replacement for the L1
-game. The L2 bridge uses the runtime's configured L1 adapter; the default
-in-process mock does not create real L1 deposits or payouts.
+The L2 adapter currently supports peace treaties only; joint-attack/trade
+tribute, marching/siege and confirmation-gated battle settlement, and other
+L1-dependent or unmapped actions are not at parity. Legacy coin issuance is
+represented by an L2 NFT and does not recreate the L1 mint queue or physical
+coin ledger. Unsupported actions return an explicit error (HTTP 501) and do
+not reach L1 handlers. Do not treat this experiment as a production
+replacement for the L1 game. The L2 bridge uses the runtime's configured L1
+adapter; the default in-process mock does not create real L1 deposits or
+payouts.
 
 ### Run the isolated L2 experiment
 
@@ -235,17 +252,22 @@ integration validation. Do not treat these commands as production approval.
 
 ### Windows All-in-One build
 
-Run on Windows with PowerShell, after `npm ci`; the staging script downloads
-and verifies the pinned upstream archive:
+Run on Windows after `npm ci`. This builds the feature-enabled renderer and
+the All-in-One installer; binaries in `resources/bin/win` are bundled only
+when all required files are present.
 
 ```powershell
 $env:WORLD_TYCOON_SERVER_URL = "https://game.example.com"
-npm run desktop:build:allinone:win
+node scripts/build-allinone.mjs
 ```
 
 The installer is written under `steam-build/allinone/`. This command is
 Windows-only; a successful source build or packaging test is not a native
-Windows runtime validation.
+Windows runtime validation. The build sets `VITE_ENABLE_L2_EXPERIMENT=true`
+and packages `server/l2-solana/`. The release workflow
+`.github/workflows/release-l2-testnet.yml` builds this installer on
+`windows-latest` and attaches it to tags matching `v*-l2-testnet` as a
+GitHub prerelease.
 
 ## Tests and verification
 

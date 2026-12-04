@@ -27,7 +27,7 @@ async function waitForApi(origin) {
 }
 
 async function startGame() {
-  const dataDir = path.join(app.getPath('userData'), 'data');
+  const dataDir = process.env.NUMISTA_DATA_DIR || path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
 
   process.env.WORLD_TYCOON_DESKTOP = '1';
@@ -69,7 +69,9 @@ async function startGame() {
     if (url.startsWith('https://')) shell.openExternal(url);
   });
 
-  await window.loadURL(origin);
+  await window.loadURL(process.env.WORLD_TYCOON_NETWORK_MODE === 'testnet'
+    ? `${origin}/?network=testnet`
+    : origin);
 }
 
 app.whenReady().then(startGame).catch(error => {

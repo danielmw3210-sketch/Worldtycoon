@@ -1,0 +1,62 @@
+name: All-in-One L2 Testnet Release
+
+on:
+  push:
+    tags:
+      - 'v*-l2-testnet'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: New release tag (for example v1.1.0-l2-testnet)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Run L2 runtime tests
+        run: npm run l2:test
+
+      - name: Build feature-enabled renderer
+        run: npm run build
+        env:
+          VITE_ENABLE_L2_EXPERIMENT: 'true'
+
+      - name: Package All-in-One Windows installer
+        run: node scripts/build-allinone.mjs
+
+      - name: Verify installer exists
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -Path 'steam-build/allinone' -Filter '*.exe' -File | Select-Object -First 1
+          if (-not $installer) {
+            throw 'The All-in-One packaging step produced no Windows installer.'
+          }
+
+      - name: Publish prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag_name || github.ref_name }}
+          name: Worldtycoon Experimental L2 Testnet
+          prerelease: true
+          files: steam-build/allinone/*.exe
+          generate_release_notes: true

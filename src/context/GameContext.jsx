@@ -20,8 +20,12 @@ export function GameProvider({ children }) {
   const [selectedPlot, setSelectedPlot] = useState(null);
   const [activeRegion, setActiveRegion] = useState('ALL');
   const [loading, setLoading] = useState(true);
+  const l2ExperimentEnabled = L2_EXPERIMENT_ENABLED &&
+    (!window.numistaDesktop || document.documentElement.dataset.desktopNetworkMode === 'testnet');
   const [gameLayer, setGameLayer] = useState(() =>
-    L2_EXPERIMENT_ENABLED && localStorage.getItem('gameLayer') === 'l2' ? 'l2' : 'l1'
+    l2ExperimentEnabled &&
+      (new URLSearchParams(window.location.search).get('network') === 'testnet' ||
+        localStorage.getItem('gameLayer') === 'l2') ? 'l2' : 'l1'
   );
   const [l2Account, setL2Account] = useState(null);
   const [l2Status, setL2Status] = useState(null);
@@ -578,7 +582,7 @@ const register = async (username, password) => {
         l2Account,
         l2Status,
         switchGameLayer,
-        l2ExperimentEnabled: L2_EXPERIMENT_ENABLED,
+        l2ExperimentEnabled,
         loading,
         refreshPlots,
         refreshWallet,

@@ -66,13 +66,24 @@ export function worldtycoonProgram(rt, type, a, ctx, fail) {
       for (const op of patch) {
         if (!NS_RE.test(op.ns ?? '') || !ID_RE.test(op.id ?? '')) fail('bad document key');
         const key = dockey(op.ns, op.id);
+        const ownerKey = `doc-owner/${op.ns}/${op.id}`;
         const existing = g.get(key);
-        if (existing && existing.owner !== a.player && !isAuthority()) fail(`not the owner of ${op.ns}/${op.id}`);
+        const existingOwner = g.get(ownerKey)?.address ?? existing?.owner;
+        if (existing && existingOwner !== a.player && !isAuthority()) fail(`not the owner of ${op.ns}/${op.id}`);
         if (op.doc === null) {
           g.del(key);
+          g.del(ownerKey);
         } else {
           if (!op.doc || typeof op.doc !== 'object' || JSON.stringify(op.doc).length > MAX_DOC_BYTES) fail('bad document');
-          g.put(key, { ...op.doc, owner: existing?.owner ?? op.doc.owner ?? a.player, updatedSlot: ctx.slot });
+          const owner = typeof op.doc.owner === 'string' && op.doc.owner
+            ? op.doc.owner
+            : existingOwner ?? a.player;
+          g.put(ownerKey, { address: owner });
+          g.put(key, {
+            ...op.doc,
+            ...(Object.hasOwn(op.doc, 'owner') ? {} : { owner }),
+            updatedSlot: ctx.slot
+          });
         }
       }
       if (JSON.stringify(a.payload ?? null).length > MAX_DOC_BYTES) fail('payload too large');

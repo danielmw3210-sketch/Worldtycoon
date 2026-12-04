@@ -535,7 +535,7 @@ test('atomic swap escrow commits both balance locks together and rolls back on f
   assert.equal(reopened.state, 'locked');
 });
 
-test('startup recovery expires interrupted swaps and releases their unique asset lock', async () => {
+test('startup recovery expires interrupted swaps and releases their unique asset lock', async (t) => {
   const swapId = 'expired-test-auction';
   const auction = {
     id: swapId,
@@ -557,7 +557,7 @@ test('startup recovery expires interrupted swaps and releases their unique asset
     payload: { category: auction.category, assetRef: auction.assetRef }
   });
 
-  test('expired Crown Coin auction includes a compensated on-chain asset transfer', async () => {
+  await t.test('expired Crown Coin auction includes a compensated on-chain asset transfer', async () => {
     const previousGetAssetBalance = chainAdapter.getAssetBalance;
     const balance = { value: 0 };
     chainAdapter.getAssetBalance = async () => balance.value;
@@ -636,7 +636,7 @@ test('startup recovery expires interrupted swaps and releases their unique asset
     }
   });
 
-  test('GPU Crown Coin records are retained beyond the former 500-entry cap', () => {
+  await t.test('GPU Crown Coin records are retained beyond the former 500-entry cap', () => {
     const previousLedger = gameStore.mintLedger;
     gameStore.mintLedger = Array.from({ length: 500 }, (_, index) => ({ serial: `older-${index}` }));
     gameStore._onJobConfirmed({
@@ -652,7 +652,7 @@ test('startup recovery expires interrupted swaps and releases their unique asset
     gameStore.mintLedger = previousLedger;
   });
 
-  test('legacy confirmed Crown Coin melts adopt prior credits without crediting twice', () => {
+  await t.test('legacy confirmed Crown Coin melts adopt prior credits without crediting twice', () => {
     const username = 'audit-legacy-melt';
     const jobId = 'audit-legacy-melt-job';
     chainLedger.state.peggedBalances ||= {};
@@ -666,7 +666,7 @@ test('startup recovery expires interrupted swaps and releases their unique asset
     assert.equal(chainLedger.getCrownBridgeTransaction(jobId).state, 'credited');
   });
 
-  test('war surrender records the surrendering party and waits for pending battles', () => {
+  await t.test('war surrender records the surrendering party and waits for pending battles', () => {
     const fixture = makeFixture(DiplomacyMethods);
     fixture.wars = [{
       id: 'pending-battle-war',

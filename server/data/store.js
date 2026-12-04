@@ -1182,7 +1182,7 @@ class GameStore {
     let recovered = 0;
     for (const job of all) {
       if (job.type === 'transfer') continue;
-      if (['guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type) &&
+      if (['guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'war_reparation', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type) &&
           !['confirmed', 'reverted', 'failed', 'revert_failed'].includes(job.status) && !job.gameApplied) {
         chainLedger.restoreLock(job.snapshot?.from || job.username, Number(job.snapshot?.amount) || 0);
       }
@@ -1876,7 +1876,7 @@ class GameStore {
         return;
       }
 
-      if (['bank_deposit', 'bank_withdraw', 'auction_bid', 'auction_settlement', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'soldier_recruit', 'title_purchase', 'onramp_purchase', 'guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type)) {
+      if (['bank_deposit', 'bank_withdraw', 'auction_bid', 'auction_settlement', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'soldier_recruit', 'title_purchase', 'onramp_purchase', 'guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'war_reparation', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type)) {
         const amount = Number(job.snapshot?.amount) || 0;
         const from = job.snapshot?.from;
         const to = job.snapshot?.to;
@@ -1909,6 +1909,16 @@ class GameStore {
             Number(guild.treasuryNum || 0) +
             (job.type === 'guild_treasury_deposit' ? amount : -amount)
           ).toFixed(6));
+        } else if (job.type === 'war_reparation') {
+          const sourceGuild = this.guilds[job.snapshot?.sourceGuildId];
+          const targetGuild = this.guilds[job.snapshot?.targetGuildId];
+          if (sourceGuild) sourceGuild.treasuryNum = Math.max(0, +(Number(sourceGuild.treasuryNum || 0) - amount).toFixed(6));
+          if (targetGuild) targetGuild.treasuryNum = +(Number(targetGuild.treasuryNum || 0) + amount).toFixed(6);
+          const war = this.wars.find(item => item.id === job.snapshot?.warId);
+          if (war?.resolution?.reparations?.jobId === job.id) {
+            war.resolution.reparations.state = 'paid';
+            war.resolution.reparations.paidAt = new Date().toISOString();
+          }
         } else if (job.type === 'treaty_collateral') {
           const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
           const deposit = treaty?.deposits?.[job.snapshot?.partyKey];
@@ -2513,10 +2523,16 @@ class GameStore {
         return;
       }
 
-      if (['bank_deposit', 'bank_withdraw', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'onramp_purchase', 'guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type)) {
+      if (['bank_deposit', 'bank_withdraw', 'stock_buy', 'stock_sell', 'mint_issue', 'predecimal_mint', 'onramp_purchase', 'guild_found', 'guild_treasury_deposit', 'guild_treasury_withdraw', 'war_reparation', 'treaty_collateral', 'treaty_settlement', 'treaty_tribute', 'treaty_tribute_settlement', 'treaty_tribute_refund'].includes(job.type)) {
         chainLedger.unlock(job.snapshot?.from, Number(job.snapshot?.amount) || 0);
         if (job.type === 'guild_found') {
           delete this.guilds[job.snapshot?.guildId];
+        } else if (job.type === 'war_reparation') {
+          const war = this.wars.find(item => item.id === job.snapshot?.warId);
+          if (war?.resolution?.reparations?.jobId === job.id) {
+            war.resolution.reparations.state = 'failed';
+            war.resolution.reparations.failure = job.failure || 'NUM transfer failed';
+          }
         } else if (job.type === 'treaty_collateral') {
           const treaty = this.treaties.find(item => item.id === job.snapshot?.treatyId);
           const deposit = treaty?.deposits?.[job.snapshot?.partyKey];

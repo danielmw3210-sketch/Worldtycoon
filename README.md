@@ -29,7 +29,10 @@ building an online desktop installer.
 - **Guilds and diplomacy:** Create guilds with roles, shared treasuries, and
   guild power. Peace, Joint Attack, and Trade/Tribute treaties have block-height
   deadlines and collateral. Treaty breaches and missed obligations settle
-  according to their terms.
+  according to their terms. Guild treasuries accept NUM, sNUM, and gNUM;
+  belligerents can dispatch armies to opposing territory from the War Room,
+  inspect war-scoped battle logs, and include NUM or pegged-asset reparations
+  when surrender is accepted.
 - **Markets and finance:** List plots for direct sale, bid in asset auctions,
   manage NUM deposits and interest, and trade whole stock shares.
 - **Numista and desktop:** Use the browser RandomX miner and configured PPLNS
@@ -335,10 +338,12 @@ RPC details. Its testnet scripts and ports are not mainnet configuration.
 | `npm start` | Start the Express server |
 | `npm run test:simulated-e2e` | Run the simulated signup-to-conquest and regression suite |
 
-The simulated integration suite starts its own test server and exercises guilds, collateralized treaty
-settlement and breach, war declarations, marching and recall, as well as
-claims, upgrades through level 10, resources, owner-issued metal assets,
-equipment, and transaction rollback.
+The simulated integration suite starts its own test server and exercises guilds,
+pegged treasury contributions, NUM and pegged surrender reparations,
+collateralized treaty settlement and breach, war declarations, war-scoped battle
+launch/log routes, marching and recall, as well as claims, upgrades through
+level 10, resources, owner-issued metal assets, equipment, and transaction
+rollback.
 
 ## Configuration
 

@@ -1,6 +1,7 @@
 import { CONFIG } from '../config.js';
 import { mintQueue } from '../numista/mintQueue.js';
 import { gameStore } from '../data/store.js';
+import { chainLedger } from '../data/chainLedger.js';
 
 export function registerDiplomacyRoutes(app, { requireSessionUser }) {
   const withUser = (req, res) => requireSessionUser(req, res);
@@ -75,7 +76,17 @@ export function registerDiplomacyRoutes(app, { requireSessionUser }) {
       const guild = gameStore.guilds?.[req.params.id];
       if (!guild?.members?.[username]) throw new Error('Guild membership required');
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Enter a positive NUM amount');
+      const asset = String(req.body?.asset || 'NUM');
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error(`Enter a positive ${asset} amount`);
+      if (asset !== 'NUM') {
+        if (!['sNUM', 'gNUM'].includes(asset)) throw new Error('Asset must be NUM, sNUM, or gNUM');
+        chainLedger.transferPegged(username, guild.treasuryAccount, asset, amount);
+        return res.json({
+          success: true, pending: false, asset, amount,
+          balances: chainLedger.getPeggedBalance(username),
+          guild: gameStore.getGuild(req.params.id)
+        });
+      }
       const job = gameStore._enqueueNumTransfer({
         type: 'guild_treasury_deposit', from: username, to: guild.treasuryAccount, amount,
         description: `Contribute ${amount} NUM to [${guild.tag}] Treasury`,
@@ -91,6 +102,17 @@ export function registerDiplomacyRoutes(app, { requireSessionUser }) {
       const guild = gameStore.guilds?.[req.params.id];
       gameStore._requireGuildRole(guild, username, ['Leader', 'Officer']);
       const amount = Number(req.body?.amount);
+      const asset = String(req.body?.asset || 'NUM');
+      if (!Number.isFinite(amount) || amount <= 0) throw new Error(`Enter a positive ${asset} amount`);
+      if (asset !== 'NUM') {
+        if (!['sNUM', 'gNUM'].includes(asset)) throw new Error('Asset must be NUM, sNUM, or gNUM');
+        chainLedger.transferPegged(guild.treasuryAccount, username, asset, amount);
+        return res.json({
+          success: true, pending: false, asset, amount,
+          balances: chainLedger.getPeggedBalance(username),
+          guild: gameStore.getGuild(req.params.id)
+        });
+      }
       if (!Number.isFinite(amount) || amount <= 0 || amount > Number(guild.treasuryNum || 0)) {
         throw new Error('Insufficient guild treasury balance');
       }
@@ -159,8 +181,28 @@ export function registerDiplomacyRoutes(app, { requireSessionUser }) {
   app.post('/api/wars/:id/resolve', (req, res) => {
     const username = withUser(req, res);
     if (!username) return;
-    try { res.json({ success: true, war: gameStore.resolveWar(username, req.params.id, req.body?.resolution) }); }
+    try {
+      const result = gameStore.resolveWar(username, req.params.id, req.body?.resolution, req.body?.reparations);
+      res.json({ success: true, war: result.war || result, reparationJob: result.reparationJob || null });
+    }
     catch (error) { fail(res, error); }
+  });
+  app.post('/api/wars/:id/battles', async (req, res) => {
+    const username = withUser(req, res);
+    if (!username) return;
+    try {
+      const result = await gameStore.launchWarBattle(username, req.params.id, req.body?.armyId, req.body?.targetPlotId);
+      res.json({ success: true, ...result });
+    } catch (error) { fail(res, error); }
+  });
+  app.get('/api/wars/:id/battles', (req, res) => {
+    const username = withUser(req, res);
+    if (!username) return;
+    try {
+      const battles = gameStore.getWarBattles(username, req.params.id)
+        .slice(0, Math.min(100, Math.max(1, Number(req.query.limit) || 25)));
+      res.json({ battles });
+    } catch (error) { fail(res, error); }
   });
 
   app.get('/api/army/marches', (_req, res) => res.json({ marches: gameStore.getMarchingArmies() }));

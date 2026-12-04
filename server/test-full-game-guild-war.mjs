@@ -196,14 +196,14 @@ async function submitGpuBlock(pool, username, nonce) {
   }
 }
 
-async function runBattleRound(routes, attacker, army, target) {
+async function runBattleRound(routes, warId, attacker, army, target) {
   if (army.status === 'idle') {
     const dispatch = await requireOk(
       routes,
       'POST',
-      `/api/army/${army.id}/move`,
+      `/api/wars/${warId}/battles`,
       attacker,
-      { targetPlotId: target.id, mission: 'siege' }
+      { armyId: army.id, targetPlotId: target.id }
     );
     assert.equal(dispatch.pending, true);
     await settleJob(dispatch.job.id);
@@ -511,6 +511,27 @@ async function main() {
         amount: 10
       });
     }
+    const sNumContributor = chainLedger.getPeggedBalance('alpha_captain').sNUM > 0
+      ? 'alpha_captain'
+      : 'beta_captain';
+    const sNumGuild = sNumContributor === 'alpha_captain' ? alphaGuild : betaGuild;
+    const sNumAmount = Math.min(1, chainLedger.getPeggedBalance(sNumContributor).sNUM);
+    assert.ok(sNumAmount > 0);
+    const sNumDeposit = await requireOk(routes, 'POST',
+      `/api/guilds/${sNumGuild.id}/treasury/deposit`, sNumContributor, {
+        asset: 'sNUM', amount: sNumAmount
+      });
+    const betaPeggedDeposit = await requireOk(routes, 'POST',
+      `/api/guilds/${betaGuild.id}/treasury/deposit`, 'beta_captain', {
+        asset: 'gNUM', amount: 1
+      });
+    assert.equal(sNumDeposit.pending, false);
+    assert.equal(betaPeggedDeposit.pending, false);
+    assert.equal(gameStore.getGuild(sNumGuild.id).power.treasuryPegged.sNUM, sNumAmount);
+    assert.equal(gameStore.getGuild(betaGuild.id).power.treasuryPegged.gNUM, 1);
+    assertChange('Guild treasuries accept pegged sNUM and gNUM war chest contributions',
+      gameStore.getGuild(sNumGuild.id).power.treasuryPegged.sNUM === sNumAmount &&
+      gameStore.getGuild(betaGuild.id).power.treasuryPegged.gNUM === 1);
     alphaWarFund = gameStore.guilds[alphaGuild.id].treasuryNum;
     betaWarFund = gameStore.guilds[betaGuild.id].treasuryNum;
     assert.equal(alphaWarFund, 500);
@@ -594,7 +615,7 @@ async function main() {
 
     const runUntilCaptured = async (attacker, army, target, maxRounds = 48) => {
       for (let round = 0; round < maxRounds; round += 1) {
-        const report = await runBattleRound(routes, attacker, army, target);
+        const report = await runBattleRound(routes, war.id, attacker, army, target);
         assert.ok(report && report.attackerPower > 0 && report.defenderPower > 0);
         const damagedEquipment = report.equipmentWear.reduce((sum, item) =>
           sum + item.weapon + item.armor + item.helmet, 0);
@@ -625,9 +646,15 @@ async function main() {
     assert.ok(battleReport.some(item => item.wounded > 0), 'skirmish produced casualties or wounds');
     assertChange('Alpha won the opening skirmish and captured territory', alphaTarget.controller === 'alpha_captain');
 
-    const counterAttack = await runBattleRound(routes, 'beta_captain', betaArmy, betaTarget);
+    const counterAttack = await runBattleRound(routes, war.id, 'beta_captain', betaArmy, betaTarget);
     assert.ok(counterAttack && counterAttack.attackerPower > 0);
     assertChange('Beta launched a counter-attack against Alpha territory', counterAttack.attacker === 'beta_captain');
+    const warLog = await requireOk(routes, 'GET', `/api/wars/${war.id}/battles`, 'alpha_leader');
+    assert.ok(warLog.battles.length > 0);
+    assert.ok(warLog.battles.every(battle =>
+      [war.attacker.key, war.defender.key].includes(battle.attackerPartyKey) &&
+      [war.attacker.key, war.defender.key].includes(battle.defenderPartyKey)));
+    assertChange('War battle log is available only through the war-scoped route', warLog.battles.length > 0);
 
     alphaCastle.controller = 'beta_leader';
     alphaCastle.castleOwner = 'beta_leader';
@@ -650,27 +677,6 @@ async function main() {
     console.log('\nPHASE 5 — Reparations, spoils, and MVP settlement');
     const betaTreasuryBeforeSpoils = betaGuild.treasuryNum;
     const alphaTreasuryBeforeSpoils = alphaGuild.treasuryNum;
-    const withdrawal = await requireOk(routes, 'POST',
-      `/api/guilds/${betaGuild.id}/treasury/withdraw`, 'beta_leader', { amount: 100 });
-    await settleJob(withdrawal.job.id);
-    const spoilsTransfer = gameStore.transferToUser('beta_leader', 'alpha_leader', 100);
-    await settleJob(spoilsTransfer.job.id);
-    const depositSpoils = await requireOk(routes, 'POST',
-      `/api/guilds/${alphaGuild.id}/treasury/deposit`, 'alpha_leader', { amount: 100 });
-    await settleJob(depositSpoils.job.id);
-    assert.equal(betaGuild.treasuryNum, betaTreasuryBeforeSpoils - 100);
-    assert.equal(alphaGuild.treasuryNum, alphaTreasuryBeforeSpoils + 100);
-
-    const betaPegged = chainLedger.getPeggedBalance('beta_captain');
-    const alphaPeggedBefore = chainLedger.getPeggedBalance('alpha_leader');
-    if (betaPegged.sNUM >= 1) chainLedger.transferPegged('beta_captain', 'alpha_leader', 'sNUM', 1);
-    if (betaPegged.gNUM >= 1) chainLedger.transferPegged('beta_captain', 'alpha_leader', 'gNUM', 1);
-    assert.ok(chainLedger.getPeggedBalance('alpha_leader').sNUM >= alphaPeggedBefore.sNUM);
-    assert.ok(chainLedger.getPeggedBalance('alpha_leader').gNUM >= alphaPeggedBefore.gNUM);
-    betaGuild.resources.wood = Math.max(0, Number(betaGuild.resources.wood || 0) - 5);
-    alphaGuild.resources.wood = Number(alphaGuild.resources.wood || 0) + 5;
-    assert.equal(alphaGuild.resources.wood, 15);
-
     const mvpPayouts = [];
     for (const recipient of ['alpha_captain', 'alpha_miner']) {
       const payout = gameStore.transferToUser('alpha_leader', recipient, 10);
@@ -678,16 +684,35 @@ async function main() {
       mvpPayouts.push(recipient);
     }
     const resolved = await requireOk(routes, 'POST', `/api/wars/${war.id}/resolve`, 'beta_leader', {
-      resolution: 'surrender'
+      resolution: 'surrender',
+      reparations: { NUM: 100 }
     });
+    await settleJob(resolved.reparationJob.id);
     assert.equal(resolved.war.status, 'SURRENDERED');
     assert.equal(resolved.war.surrenderedParty, `guild:${betaGuild.id}`);
     assert.equal(resolved.war.winner, `guild:${alphaGuild.id}`);
+    assert.equal(resolved.war.resolution.reparations.state, 'paid');
+    assert.equal(gameStore.wars.find(item => item.id === war.id).resolution.reparations.state, 'paid');
     assert.equal(mvpPayouts.length, 2);
     assertChange('winning guild received NUM, pegged-token, resource spoils, and MVP rewards',
       betaGuild.treasuryNum === betaTreasuryBeforeSpoils - 100 &&
       alphaGuild.treasuryNum === alphaTreasuryBeforeSpoils + 100);
-    phaseResults.push(`Beta surrendered; 100 NUM reparations, pegged-token/resource spoils, and two 10 NUM MVP payouts settled.`);
+    const pegWar = await requireOk(routes, 'POST', '/api/wars', 'alpha_leader', {
+      attacker: { type: 'guild', id: alphaGuild.id },
+      defender: { type: 'guild', id: betaGuild.id }
+    });
+    const peggedSurrender = await requireOk(routes, 'POST',
+      `/api/wars/${pegWar.war.id}/resolve`, 'beta_leader', {
+        resolution: 'surrender',
+        reparations: { gNUM: 1 }
+      });
+    assert.equal(peggedSurrender.war.resolution.reparations.state, 'paid');
+    assert.equal(gameStore.getGuild(betaGuild.id).power.treasuryPegged.gNUM, 0);
+    assert.equal(gameStore.getGuild(alphaGuild.id).power.treasuryPegged.gNUM, 1);
+    assertChange('Surrender transfers pegged reparations from losing to winning guild treasury',
+      gameStore.getGuild(betaGuild.id).power.treasuryPegged.gNUM === 0 &&
+      gameStore.getGuild(alphaGuild.id).power.treasuryPegged.gNUM === 1);
+    phaseResults.push(`Beta surrendered; 100 NUM and 1 gNUM reparations, and two 10 NUM MVP payouts settled.`);
 
     console.log('\nPHASE 6 — Audit summary and clean exit');
     const finalBalances = Object.fromEntries(players.map(username => {

@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('numistaDesktop', Object.freeze({
   getApiBaseUrl: () => ipcRenderer.invoke('numista:get-api-base-url'),
+  getGpuSidecarStatus: () => ipcRenderer.invoke('numista:get-gpu-sidecar-status'),
   getNodeStatus: () => ipcRenderer.invoke('numista:get-node-status'),
   startNode: () => ipcRenderer.invoke('numista:start-node'),
   stopNode: () => ipcRenderer.invoke('numista:stop-node'),

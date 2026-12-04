@@ -502,12 +502,13 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
 
   assert.equal(exposed.key, 'numistaDesktop');
   assert.deepEqual(Object.keys(exposed.api), [
-    'getApiBaseUrl', 'getNodeStatus', 'startNode', 'stopNode', 'restartNode',
+    'getApiBaseUrl', 'getGpuSidecarStatus', 'getNodeStatus', 'startNode', 'stopNode', 'restartNode',
     'startMining', 'stopMining', 'listWallets', 'openLocalWallet',
     'createLocalWallet', 'getLocalWalletStatus', 'getOpenLocalWalletStatus',
     'getWalletSeed', 'sendLocalCoins'
   ]);
   await exposed.api.getApiBaseUrl();
+  await exposed.api.getGpuSidecarStatus();
   await exposed.api.getNodeStatus();
   await exposed.api.startNode();
   await exposed.api.stopNode();
@@ -523,6 +524,7 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
   await exposed.api.sendLocalCoins('wallet', 'password', rewardAddress, 1);
   assert.deepEqual(calls, [
     ['numista:get-api-base-url'],
+    ['numista:get-gpu-sidecar-status'],
     ['numista:get-node-status'],
     ['numista:start-node'],
     ['numista:stop-node'],
@@ -572,6 +574,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
         assertWalletInput: () => {}
       };
       if (name === '../package.json') return { worldtycoonServerUrl: 'https://me.tail6f9a35.ts.net:10000' };
+      if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => ({ cpu: {}, gpu: {} }) };
       if (name === './main.cjs') { mainLoaded = true; return {}; }
       throw new Error(`Unexpected require: ${name}`);
     },

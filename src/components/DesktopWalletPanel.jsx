@@ -1,3 +1,5 @@
+import usePeggedBalances from '../context/usePeggedBalances';
+import { BalanceChips } from './PeggedAssets';
 import React from 'react';
 import { AlertTriangle, Copy, KeyRound, Send, Wallet } from 'lucide-react';
 import { addressProblem } from '../utils/numistaAddress';
@@ -9,6 +11,7 @@ function formatNum(value) {
 }
 
 export default function DesktopWalletPanel({ active, onAddressChange, user, depositRequest }) {
+  const { balances: pegged, error: peggedError } = usePeggedBalances(active ? user?.token : null);
   const { wallet: gameWallet } = useGame();
   const [wallets, setWallets] = React.useState([]);
   const [name, setName] = React.useState('');
@@ -224,6 +227,9 @@ export default function DesktopWalletPanel({ active, onAddressChange, user, depo
                 <span>{formatNum(gameWallet?.lockedBalance)} reserved / escrowed</span>
                 {Number(gameWallet?.pendingBalance) > 0 && <span>{formatNum(gameWallet.pendingBalance)} pending</span>}
               </div>
+              <BalanceChips className="mt-3" numBalance={gameWallet?.balance} pegged={pegged} />
+              {peggedError && <p role="alert" className="mt-1 text-[11px] text-rose-300">Pegged balances unavailable: {peggedError}</p>}
+              <p className="mt-2 text-[11px] text-slate-500">Open Coin Collection in the Game tab to melt Crown Coins into sNUM / gNUM or trade them.</p>
             </div>
             <WalletActivityFeed compact />
           </section>

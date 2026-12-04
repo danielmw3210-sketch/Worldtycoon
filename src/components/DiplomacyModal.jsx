@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Shield, Users, ScrollText, Swords } from 'lucide-react';
 import { useGame } from '../context/GameContext';
+import WarRoomCard from './WarRoomCard';
 
 const panelClass = 'rounded-xl border border-slate-700 bg-[#0f1724] p-3';
 const inputClass = 'w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-sm text-white outline-none focus:border-amber-500';
@@ -8,6 +9,9 @@ const buttonClass = 'rounded-lg border border-amber-700/60 bg-amber-600/20 px-3 
 
 export default function DiplomacyModal() {
   const { user, setActiveModal, addToast, refreshWallet } = useGame();
+  const [warBattlesById, setWarBattlesById] = React.useState({});
+  const [armies, setArmies] = React.useState([]);
+  const [plots, setPlots] = React.useState([]);
   const [tab, setTab] = React.useState('guilds');
   const [guilds, setGuilds] = React.useState([]);
   const [treaties, setTreaties] = React.useState([]);
@@ -18,8 +22,11 @@ export default function DiplomacyModal() {
   const [guildForm, setGuildForm] = React.useState({ name: '', tag: '', color: '#f59e0b', description: '' });
   const [inviteName, setInviteName] = React.useState('');
   const [deposit, setDeposit] = React.useState('1');
+  const [depositAsset, setDepositAsset] = React.useState('NUM');
   const [treatyForm, setTreatyForm] = React.useState({ type: 'peace', partyType: 'player', partyId: '', durationBlocks: '720', target: '', tributeNum: '0', tributeResource: 'wood', tributeResourceAmount: '0', sourcePlotId: '', destinationPlotId: '' });
   const [warForm, setWarForm] = React.useState({ partyType: 'player', partyId: '', breakTreaty: false });
+  const addToastRef = React.useRef(addToast);
+  addToastRef.current = addToast;
 
   const request = React.useCallback(async (url, options = {}) => {
     const response = await fetch(url, {
@@ -36,20 +43,37 @@ export default function DiplomacyModal() {
   }, [user?.token]);
 
   const refresh = React.useCallback(async () => {
-    const [guildData, treatyData, warData, leaderboardData] = await Promise.all([
+    const [guildData, treatyData, warData, leaderboardData, armyData, plotData] = await Promise.all([
       fetch('/api/guilds').then(res => res.json()),
       request('/api/treaties'),
       request('/api/wars'),
-      fetch('/api/leaderboard').then(res => res.json())
+      fetch('/api/leaderboard').then(res => res.json()),
+      request('/api/army').catch(() => ({ army: { armies: [] } })),
+      fetch('/api/plots').then(res => res.json()).catch(() => ({ plots: [] }))
     ]);
+    setArmies(armyData.army?.armies || []);
+    setPlots(plotData.plots || []);
     setGuilds(guildData.guilds || []);
     setFoundingFee(guildData.foundingFeeNum || 0);
     setTreaties(treatyData.treaties || []);
     setWars(warData.wars || []);
     setLeaderboard(leaderboardData.players || []);
+    const warLogs = await Promise.all((warData.wars || []).map(async war => {
+      try {
+        const data = await request(`/api/wars/${war.id}/battles?limit=100`);
+        return [war.id, data.battles || []];
+      } catch {
+        return [war.id, []];
+      }
+    }));
+    setWarBattlesById(Object.fromEntries(warLogs));
   }, [request]);
 
-  React.useEffect(() => { refresh().catch(error => addToast(error.message, 'error')); }, [refresh]);
+  React.useEffect(() => {
+    refresh().catch(error => addToastRef.current(error.message, 'error'));
+    const timer = setInterval(() => refresh().catch(error => addToastRef.current(error.message, 'error')), 10000);
+    return () => clearInterval(timer);
+  }, [refresh]);
 
   const myGuild = guilds.find(guild => guild.members?.some(member => member.username === user?.username));
   const myParty = myGuild && ['Leader', 'Officer'].includes(myGuild.members.find(member => member.username === user.username)?.role)
@@ -123,6 +147,29 @@ export default function DiplomacyModal() {
     });
     if (matchingPeace && !warForm.breakTreaty) addToast(`Peace Treaty blocks this declaration. Breaking it forfeits ${penalty} NUM.`, 'error');
   };
+  const contributeToTreasury = (guild, withdraw = false) => busyAction(async () => {
+    const amount = Number(deposit);
+    if (!(amount > 0)) throw new Error('Enter a positive contribution amount');
+    const endpoint = `/api/guilds/${guild.id}/treasury/${withdraw ? 'withdraw' : 'deposit'}`;
+    const result = await request(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({ amount, asset: depositAsset })
+    });
+    addToast(result.pending
+      ? `${amount} NUM contribution queued; it will be reflected after chain confirmation`
+      : `${amount} ${depositAsset} ${withdraw ? 'withdrawn from' : 'contributed to'} the guild treasury`,
+    result.pending ? 'info' : 'success');
+  });
+  const launchWarBattle = (war, armyId, targetPlotId) => busyAction(async () => {
+    const result = await request(`/api/wars/${war.id}/battles`, {
+      method: 'POST',
+      body: JSON.stringify({ armyId, targetPlotId })
+    });
+    addToast(result.pending
+      ? `Battle dispatch queued; ${Number(result.silverFineGrams || 0).toFixed(3)} silver payroll awaits confirmation`
+      : 'Army is marching to the opposing war territory',
+    result.pending ? 'info' : 'success');
+  });
 
   return (
     <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm">
@@ -153,7 +200,7 @@ export default function DiplomacyModal() {
               </form>}
               {myGuild && <div className={panelClass}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-bold text-white"><span style={{ color: myGuild.color }}>[{myGuild.tag}]</span> {myGuild.name} <span className="text-xs text-slate-400">· Treasury {Number(myGuild.power?.treasuryNum || 0).toFixed(3)} NUM · {myGuild.power?.plots || 0} plots · {myGuild.power?.troops || 0} troops</span></h3>
+                  <h3 className="font-bold text-white"><span style={{ color: myGuild.color }}>[{myGuild.tag}]</span> {myGuild.name} <span className="text-xs text-slate-400">· Treasury {Number(myGuild.power?.treasuryNum || 0).toFixed(3)} NUM · {Number(myGuild.power?.treasuryPegged?.sNUM || 0).toFixed(3)} sNUM · {Number(myGuild.power?.treasuryPegged?.gNUM || 0).toFixed(3)} gNUM · {myGuild.power?.plots || 0} plots · {myGuild.power?.troops || 0} troops</span></h3>
                   <button className={buttonClass} onClick={() => busyAction(() => request(`/api/guilds/${myGuild.id}/leave`, { method: 'POST' }))}>Leave Guild</button>
                 </div>
                 <p className="mb-3 text-xs text-slate-400">{myGuild.description || 'No description'} · {myGuild.power?.castles || 0} castles</p>
@@ -170,11 +217,15 @@ export default function DiplomacyModal() {
                     <input className={inputClass} placeholder="Player username" value={inviteName} onChange={event => setInviteName(event.target.value)} />
                     <button className={buttonClass}>Invite</button>
                   </form>
-                  <form className="flex gap-2" onSubmit={event => { event.preventDefault(); busyAction(() => request(`/api/guilds/${myGuild.id}/treasury/deposit`, { method: 'POST', body: JSON.stringify({ amount: Number(deposit) }) })); }}>
-                    <input className={inputClass} type="number" min="0.001" step="0.001" value={deposit} onChange={event => setDeposit(event.target.value)} aria-label="NUM treasury contribution" />
-                    <button className={buttonClass}>Contribute NUM</button>
+                  <form className="flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); contributeToTreasury(myGuild); }}>
+                    <select className={inputClass} aria-label="War chest contribution asset" value={depositAsset} onChange={event => setDepositAsset(event.target.value)}><option value="NUM">NUM</option><option value="sNUM">sNUM</option><option value="gNUM">gNUM</option></select>
+                    <input className={inputClass} type="number" min="0.001" step="0.001" value={deposit} onChange={event => setDeposit(event.target.value)} aria-label="War chest contribution amount" />
+                    <button className={buttonClass}>Contribute to War Chest</button>
+                    {['Leader', 'Officer'].includes(myGuild.members.find(item => item.username === user.username)?.role) &&
+                      <button type="button" className={buttonClass} onClick={() => contributeToTreasury(myGuild, true)}>Withdraw</button>}
                   </form>
                 </div>}
+                <p className="mt-2 text-[11px] text-slate-500">NUM deposits and withdrawals settle on chain; sNUM / gNUM contributions and withdrawals update the pegged ledger immediately.</p>
                 {myGuild.applications?.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{myGuild.applications.map(name => <button key={name} className={buttonClass} onClick={() => busyAction(() => request(`/api/guilds/${myGuild.id}/members/${name}/approve`, { method: 'POST' }))}>Accept @{name}</button>)}</div>}
               </div>}
               {guilds.filter(guild => guild.id !== myGuild?.id).map(guild => <article key={guild.id} className={`${panelClass} flex flex-wrap items-center justify-between gap-3`}>
@@ -229,17 +280,25 @@ export default function DiplomacyModal() {
               <h3 className="sm:col-span-2 text-sm font-bold text-white">Declare War</h3>
               <select className={inputClass} value={warForm.partyType} onChange={event => setWarForm({ ...warForm, partyType: event.target.value })}><option value="player">Enemy player</option><option value="guild">Enemy guild</option></select>
               <input className={inputClass} required placeholder={warForm.partyType === 'guild' ? 'Guild ID' : 'Player username'} value={warForm.partyId} onChange={event => setWarForm({ ...warForm, partyId: event.target.value })} />
-              {selectedPeaceTreaty && <label className="flex items-center gap-2 text-xs text-rose-200 sm:col-span-2"><input type="checkbox" checked={warForm.breakTreaty} onChange={event => setWarForm({ ...warForm, breakTreaty: event.target.checked })} />Break the active Peace Treaty and forfeit exactly {forfeitAmount.toFixed(3)} NUM collateral</label>}
+              {selectedPeaceTreaties.length > 0 && <label className="flex items-center gap-2 text-xs text-rose-200 sm:col-span-2"><input type="checkbox" checked={warForm.breakTreaty} onChange={event => setWarForm({ ...warForm, breakTreaty: event.target.checked })} />Break the active Peace Treaty and forfeit exactly {forfeitAmount.toFixed(3)} NUM collateral</label>}
               <button disabled={busy} className={`${buttonClass} sm:col-span-2`}>Declare War</button>
             </form>
-            {wars.map(war => <article key={war.id} className={panelClass}>
-              <div className="flex flex-wrap justify-between gap-2"><b className="text-white">{war.attacker.type} vs {war.defender.type} · {war.status}</b><span className="text-xs text-slate-400">Since block {war.declaredBlock}</span></div>
-              <p className="mt-1 text-xs text-slate-300">Score {JSON.stringify(war.score)}</p>
-              {war.status === 'ACTIVE' && <div className="mt-2 flex gap-2">
-                <button className={buttonClass} onClick={() => busyAction(() => request(`/api/wars/${war.id}/resolve`, { method: 'POST', body: JSON.stringify({ resolution: 'peace' }) }))}>Sue for Peace</button>
-                <button className={buttonClass} onClick={() => busyAction(() => request(`/api/wars/${war.id}/resolve`, { method: 'POST', body: JSON.stringify({ resolution: 'surrender' }) }))}>Surrender</button>
-              </div>}
-            </article>)}
+            {wars.map(war => <WarRoomCard key={war.id} war={war} guilds={guilds} battles={warBattlesById[war.id] || []} armies={armies} plots={plots} username={user?.username} panelClass={panelClass} buttonClass={buttonClass}
+              onLaunch={(armyId, targetPlotId) => launchWarBattle(war, armyId, targetPlotId)}
+              onResolve={(resolution, reparations) => busyAction(async () => {
+                const result = await request(`/api/wars/${war.id}/resolve`, {
+                  method: 'POST', body: JSON.stringify({ resolution, reparations })
+                });
+                if (result.reparationJob) {
+                  const payment = result.war?.resolution?.reparations;
+                  addToast(`Surrender recorded. ${Number(payment?.amount || 0).toFixed(4)} ${payment?.asset || 'NUM'} reparations queued for chain confirmation.`, 'info');
+                } else if (result.war?.resolution?.reparations) {
+                  const payment = result.war.resolution.reparations;
+                  addToast(`${payment.amount} ${payment.asset} reparations transferred to the victor`, 'success');
+                } else {
+                  addToast(resolution === 'surrender' ? 'Surrender recorded' : 'Peace agreed', 'success');
+                }
+              })} />)}
           </>}
         </div>
       </section>

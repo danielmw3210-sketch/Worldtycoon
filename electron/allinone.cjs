@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { LocalNodeController, assertAddress, assertWalletInput } = require('./allinone-node.cjs');
 const { worldtycoonServerUrl } = require('../package.json');
+const { getSidecarStatus, preflightStratumPorts } = require('./gpu-sidecar.cjs');
 
 const WALLET_RPC_URL = 'http://127.0.0.1:48084/json_rpc';
 const ATOMIC_UNITS_PER_NUM = 1e12;
@@ -346,6 +347,7 @@ if (!SINGLE_INSTANCE_LOCK) {
   }
 
   handle('numista:get-node-status', () => node.getStatus());
+  handle('numista:get-gpu-sidecar-status', () => getSidecarStatus(stratumReport));
   handle('numista:get-api-base-url', () => process.env.WORLD_TYCOON_SERVER_URL);
   handle('numista:start-node', () => node.start());
   handle('numista:stop-node', () => node.stop());
@@ -362,6 +364,7 @@ if (!SINGLE_INSTANCE_LOCK) {
   handle('numista:send-num', (name, password, address, amount) =>
     walletRpc.sendNum(name, password, address, amount));
 
+  let stratumReport = null;
   let shutdownPromise;
   let shutdownComplete = false;
   app.on('before-quit', event => {
@@ -390,6 +393,10 @@ if (!SINGLE_INSTANCE_LOCK) {
     process.env.NUMISTA_NETWORK = 'mainnet';
     process.env.NUMISTA_CHAIN_MODE = 'live';
     process.env.NUMISTA_DAEMON_RPC = 'http://127.0.0.1:48081';
+    stratumReport = await preflightStratumPorts(process.env);
+    for (const [name, entry] of Object.entries({ cpu: stratumReport.cpu, gpu: stratumReport.gpu })) {
+      if (entry.reason) console.warn(`[desktop] ${name} Stratum listener disabled: ${entry.reason}`);
+    }
     require('./main.cjs');
   }).catch(error => {
     dialog.showErrorBox('Worldtycoon All-in-One could not start', error.message);

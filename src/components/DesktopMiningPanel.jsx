@@ -1,6 +1,7 @@
 import React from 'react';
 import { Cpu, Pickaxe, Wallet } from 'lucide-react';
 import { isPrimaryMiningAddress } from '../desktopMiningAddress.js';
+import GpuMiningPanel from './GpuMiningPanel.jsx';
 
 const MAX_THREADS = Math.max(1, Math.min(64, navigator.hardwareConcurrency || 4));
 
@@ -11,6 +12,7 @@ export default function DesktopMiningPanel({ active, walletAddress, onOpenWallet
   const [busy, setBusy] = React.useState(false);
   const [message, setMessage] = React.useState('');
   const [error, setError] = React.useState('');
+  const [minerTab, setMinerTab] = React.useState('cpu');
 
   const refresh = React.useCallback(async () => {
     try {
@@ -69,6 +71,13 @@ export default function DesktopMiningPanel({ active, walletAddress, onOpenWallet
   return (
     <main className="min-h-[calc(100vh-60px)] bg-[#0b0e14] p-4 text-slate-100 md:p-8">
       <div className="mx-auto max-w-4xl space-y-6">
+        <nav className="flex gap-2" aria-label="Miner type">
+          {[['cpu', 'CPU Miner (RandomX)'], ['gpu', 'GPU Mining (sNUM / gNUM)']].map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setMinerTab(id)} className={`rounded-lg px-4 py-2 text-sm font-bold ${minerTab === id ? 'bg-amber-400 text-slate-950' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>{label}</button>
+          ))}
+        </nav>
+        {minerTab === 'gpu' && <GpuMiningPanel active={active} />}
+        <div className={minerTab === 'cpu' ? 'space-y-6' : 'hidden'}>
         <header>
           <div className="flex items-center gap-2 text-amber-300"><Pickaxe className="h-5 w-5" /><span className="text-xs font-bold uppercase tracking-[0.2em]">RandomX · Numista Mainnet</span></div>
           <h1 className="mt-2 text-3xl font-black text-white">Solo mining</h1>
@@ -113,6 +122,7 @@ export default function DesktopMiningPanel({ active, walletAddress, onOpenWallet
           </button>
           {!isMining && !isSynced && <p role="status" className="text-sm text-amber-200">{unavailableReason}</p>}
         </section>
+        </div>
       </div>
     </main>
   );

@@ -40,6 +40,7 @@ export class DiplomacyMethods {
         castles: plots.filter(plot => plot.isCastle).length,
         troops,
         treasuryNum: Number(guild.treasuryNum) || 0,
+        treasuryPegged: chainLedger.getPeggedBalance(guild.treasuryAccount),
         resources: { ...(guild.resources || {}) }
       }
     };
@@ -634,7 +635,7 @@ export class DiplomacyMethods {
     return false;
   }
 
-  resolveWar(username, warId, resolution) {
+  resolveWar(username, warId, resolution, reparations = {}) {
     const war = this.wars.find(item => item.id === String(warId) && item.status === 'ACTIVE');
     if (!war) throw new Error('Active war not found');
     const actingParty = [war.attacker, war.defender].find(party => this._partyCanAct(party, username));
@@ -658,6 +659,62 @@ export class DiplomacyMethods {
     });
     if (pendingBattle) throw new Error('Resolve all pending battle reports before ending this war');
     const opposingParty = actingParty.key === war.attacker.key ? war.defender : war.attacker;
+    let reparation = null;
+    let reparationJob = null;
+    if (resolution === 'surrender') {
+      const readAmount = (asset, precision) => {
+        const raw = reparations?.[asset];
+        if (raw === undefined || raw === null || raw === '') return 0;
+        const amount = Number(raw);
+        if (!Number.isFinite(amount) || amount < 0 ||
+            Math.abs(amount * precision - Math.round(amount * precision)) > 1e-8) {
+          throw new Error(`Reparations must be non-negative and use at most ${precision === 1e6 ? 6 : 3} decimal places`);
+        }
+        return amount;
+      };
+      const amounts = {
+        NUM: normalizeNum(readAmount('NUM', 1e6)),
+        sNUM: readAmount('sNUM', 1000),
+        gNUM: readAmount('gNUM', 1000)
+      };
+      for (const [asset, amount] of Object.entries(amounts)) {
+        if (!Number.isFinite(amount) || amount < 0) throw new Error(`Invalid ${asset} reparations amount`);
+      }
+      const requested = Object.entries(amounts).filter(([, amount]) => amount > 0);
+      if (requested.length > 1) throw new Error('Choose one reparation asset per surrender');
+      if (requested.length) {
+        const [asset, amount] = requested[0];
+        const sourceGuild = actingParty.type === 'guild' ? this.guilds[actingParty.id] : null;
+        const targetGuild = opposingParty.type === 'guild' ? this.guilds[opposingParty.id] : null;
+        const from = sourceGuild?.treasuryAccount || actingParty.id;
+        const to = targetGuild?.treasuryAccount || opposingParty.id;
+        if (asset === 'NUM') {
+          if (chainLedger.getBalance(from).available < amount) {
+            throw new Error('Insufficient NUM in the surrendering party treasury for reparations');
+          }
+          reparationJob = this._enqueueNumTransfer({
+            type: 'war_reparation',
+            from,
+            to,
+            amount,
+            description: `War reparations · ${war.id}`,
+            snapshot: {
+              warId: war.id,
+              from,
+              to,
+              sourceGuildId: sourceGuild?.id || null,
+              targetGuildId: targetGuild?.id || null
+            }
+          });
+          reparation = { asset, amount, from, to, state: 'pending', jobId: reparationJob.id };
+        } else {
+          chainLedger.transferPegged(from, to, asset, amount);
+          reparation = { asset, amount, from, to, state: 'paid', at: new Date().toISOString() };
+        }
+      }
+    } else if (Object.values(reparations || {}).some(value => Number(value) > 0)) {
+      throw new Error('Reparations can only be included with surrender');
+    }
     war.status = resolution === 'surrender' ? 'SURRENDERED' : 'PEACE';
     war.winner = resolution === 'surrender' ? opposingParty.key : null;
     war.surrenderedParty = resolution === 'surrender' ? actingParty.key : null;
@@ -666,10 +723,50 @@ export class DiplomacyMethods {
       by: cleanName(username),
       surrenderedParty: war.surrenderedParty,
       victoriousParty: war.winner,
+      reparations: reparation,
       at: new Date().toISOString()
     };
     this.scheduleSave();
-    return war;
+    return {
+      ...war,
+      reparationJob: reparationJob ? mintQueue.publicJob(reparationJob) : null
+    };
+  }
+
+  launchWarBattle(username, warId, armyId, targetPlotId) {
+    const war = this.wars.find(item => item.id === String(warId) && item.status === 'ACTIVE');
+    if (!war) throw new Error('Active war not found');
+    const memberParty = this._partyForMember(username);
+    const actingParty = [war.attacker, war.defender].find(party => party.key === memberParty.key);
+    if (!actingParty) throw new Error('Only a belligerent party may launch a battle');
+    const army = (this.playerArmies[String(username).replace(/^@/, '').toLowerCase()] || [])
+      .find(item => item.id === String(armyId));
+    if (!army) throw new Error('Choose an army you command');
+    const target = this.getPlotById(targetPlotId);
+    if (!target?.isClaimed) throw new Error('Choose a claimed plot controlled by the opposing war party');
+    const defender = String(target.controller || target.castleOwner || target.owner || '')
+      .replace(/^@/, '').toLowerCase();
+    const targetParty = this._partyForMember(defender);
+    const opposingParty = actingParty.key === war.attacker.key ? war.defender : war.attacker;
+    if (targetParty.key !== opposingParty.key) {
+      throw new Error('Battle target must be controlled by the opposing party in this war');
+    }
+    return this.moveArmy(username, army.id, target.id, true, 'siege');
+  }
+
+  getWarBattles(username, warId) {
+    const war = this.wars.find(item => item.id === String(warId));
+    if (!war) throw new Error('War not found');
+    const memberParty = this._partyForMember(username);
+    if (![war.attacker, war.defender].some(party => party.key === memberParty.key)) {
+      throw new Error('Only a belligerent party may view this war log');
+    }
+    return this.battleLog.filter(battle => {
+      const attackerKey = battle.attackerPartyKey || this._partyForMember(battle.attacker).key;
+      const defenderKey = battle.defenderPartyKey || this._partyForMember(battle.defender).key;
+      return (attackerKey === war.attacker.key && defenderKey === war.defender.key) ||
+        (attackerKey === war.defender.key && defenderKey === war.attacker.key);
+    });
   }
 
   async tickDiplomacy() {

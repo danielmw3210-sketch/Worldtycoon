@@ -2,37 +2,24 @@ import React, { useState, useEffect } from 'react';
 import { useGame } from '../context/GameContext';
 import GameSprite from './GameSprite';
 import { treasureSprite } from './sprites';
+import GpuMiningPanel from './GpuMiningPanel';
 export default function BrowserMinerModal() {
   const { network, isMining, hashrate, sharesSubmitted, threads, setThreads, miningMode, setMiningMode, stratumEndpoint, setStratumEndpoint, stratumStatus, setStratumStatus, startMining, stopMining, user, setActiveModal, addToast } = useGame();
   const [receiveAddr, setReceiveAddr] = useState('');
   const [accountIndex, setAccountIndex] = useState(null);
   const [copied, setCopied] = useState('');
-  const [gpuStats, setGpuStats] = useState(null);
   useEffect(() => {
     let ok = true;
     fetch('/api/wallet/receive?username=' + encodeURIComponent(user?.username || ''), { headers: user?.token ? { Authorization: 'Bearer ' + user.token } : {} }).then(r => r.ok ? r.json() : null).then(d => { if (ok && d) { setReceiveAddr(d.address || ''); setAccountIndex(d.accountIndex ?? null); } }).catch(() => {});
     fetch('/api/mining/stratum/status?username=' + encodeURIComponent(user?.username || '')).then(r => r.ok ? r.json() : null).then(s => { if (ok && s?.connected) { setStratumStatus(s); if (!stratumEndpoint && s.poolHost) setStratumEndpoint(s.poolHost + ':' + s.poolPort); } }).catch(() => {});
     return () => { ok = false; };
   }, [user?.username]);
-  useEffect(() => {
-    let active = true;
-    const refresh = () => fetch('/api/mining/gpu-stats')
-      .then(response => response.ok ? response.json() : null)
-      .then(stats => { if (active) setGpuStats(stats); })
-      .catch(() => { if (active) setGpuStats({ enabled: false }); });
-    refresh();
-    const timer = setInterval(refresh, 15000);
-    return () => { active = false; clearInterval(timer); };
-  }, []);
   const copy = (k, v) => { navigator.clipboard.writeText(v); setCopied(k); addToast('Copied', 'success'); setTimeout(() => setCopied(''), 2000); };
   const poolCmd = 'xmrig -o ' + (stratumEndpoint || 'pool.numista.local:3333') + ' -u ' + (receiveAddr || 'YOUR_SB_ADDRESS') + '.' + (user?.username || 'worker1') + ' -p x -a rx/0';
   const soloCmd = 'xmrig -o 127.0.0.1:48081 --daemon -u ' + (receiveAddr || 'YOUR_SB_ADDRESS') + ' -a rx/0';
-  const gpuHost = typeof window === 'undefined' ? 'localhost' : window.location.hostname || 'localhost';
-  const gpuEndpoint = `${gpuHost}:${gpuStats?.port || 3334}`;
-  const gpuLogin = `${receiveAddr || user?.username || 'YOUR_USERNAME'}.gpu`;
   return (
     <div className='fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md'>
-      <div className='bg-[#161d2a] border border-orange-500/40 w-full max-w-lg max-h-[88vh] rounded-2xl shadow-2xl overflow-y-auto flex flex-col'>
+      <div className={'bg-[#161d2a] border border-orange-500/40 w-full max-h-[88vh] ' + (miningMode === 'gpu' ? 'max-w-3xl' : 'max-w-lg') + ' rounded-2xl shadow-2xl overflow-y-auto flex flex-col'}>
         <div className='p-4 bg-slate-900 border-b border-orange-500/30 flex items-center justify-between'>
           <div className="flex items-center gap-3"><GameSprite sprite={treasureSprite('mining_rig')} className="game-art--large" /><div><span className='text-[10px] font-mono uppercase font-bold text-orange-400'>RandomX (rx/0) Native Mining</span><h2 className='text-lg font-black text-white'>External Stratum & Solo Miner</h2></div></div>
           <button onClick={() => setActiveModal(null)} className='text-slate-400 hover:text-white px-2.5 py-1 rounded-lg hover:bg-slate-800'>X</button>
@@ -60,21 +47,7 @@ export default function BrowserMinerModal() {
               <div className='p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-1'><div className='flex justify-between text-[11px] font-mono text-slate-400'><span>XMRig Solo Daemon Command (rx/0)</span><button onClick={() => copy('solo', soloCmd)} className='text-slate-300 hover:text-white'>{copied === 'solo' ? 'Copied' : 'Copy'}</button></div><pre className='text-[10px] font-mono text-emerald-300 bg-slate-950 p-2 rounded-lg overflow-x-auto'>{soloCmd}</pre></div>
             </div>
           ) : (
-            <div className='space-y-3'>
-              <div className='p-3 rounded-xl bg-cyan-950/30 border border-cyan-500/40 text-xs text-slate-300 space-y-1'>
-                <div className='font-bold text-cyan-300'>GPU Stratum · SHA-256 game-side rewards</div>
-                <p className='text-[11px] text-slate-400'>Connect a Stratum V1-compatible SHA-256 miner to the endpoint below. GPU sidecar blocks award game Crown Coins; they are not Numista monerod blocks or native NUM payouts.</p>
-                <p className='text-[11px] text-slate-400'>If your miner is on another network, use the server's reachable hostname or IP and ensure the Stratum TCP port is exposed.</p>
-                <p className='text-[11px] text-slate-400'>Pool status: {gpuStats?.enabled === false ? 'unavailable' : 'available'} · Hashrate: {(gpuStats?.hashrate || 0).toLocaleString()} H/s · Difficulty: {(gpuStats?.currentDifficulty || 0).toLocaleString()} · Blocks: {gpuStats?.blocksFound || 0}</p>
-              </div>
-              <div className='p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2 text-xs font-mono'>
-                <div className='flex justify-between text-slate-400'><span>Stratum TCP endpoint</span><button onClick={() => copy('gpu-endpoint', gpuEndpoint)} className='text-slate-300 hover:text-white'>{copied === 'gpu-endpoint' ? 'Copied' : 'Copy'}</button></div>
-                <div className='text-cyan-300 break-all'>{gpuEndpoint}</div>
-                <div className='flex justify-between text-slate-400'><span>Miner login (username or receive address)</span><button onClick={() => copy('gpu-login', gpuLogin)} className='text-slate-300 hover:text-white'>{copied === 'gpu-login' ? 'Copied' : 'Copy'}</button></div>
-                <div className='text-cyan-300 break-all'>{gpuLogin}</div>
-                <div className='text-slate-400'>Password: x · Worker suffix: .worker-name · Algorithm: SHA-256</div>
-              </div>
-            </div>
+            <GpuMiningPanel />
           )}
         </div>
       </div>

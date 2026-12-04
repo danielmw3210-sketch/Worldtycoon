@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useGame } from '../context/GameContext';
 import { withdrawProblem } from '../utils/numistaAddress';
 import WalletActivityFeed from './WalletActivityFeed';
+import usePeggedBalances from '../context/usePeggedBalances';
+import { BalanceChips, authedJson } from './PeggedAssets';
 import {
   ShieldCheck,
   CreditCard,
@@ -18,6 +20,8 @@ export default function WalletStatus({ onDepositMinedNum }) {
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'send'
   const [recipient, setRecipient] = useState('');
   const [amount, setAmount] = useState('');
+  const [sendAsset, setSendAsset] = useState('NUM');
+  const { balances: pegged, error: peggedError, refresh: refreshPegged } = usePeggedBalances(user?.token);
   const [sending, setSending] = useState(false);
   const [withdrawAddress, setWithdrawAddress] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
@@ -220,9 +224,19 @@ const handleSend = async () => {
   const to = recipient.trim().replace(/^@/, '');
   if (!to) return addToast('Enter a recipient username', 'error');
   if (!(value > 0)) return addToast('Enter a valid amount', 'error');
-  if (value > balance) return addToast('Amount exceeds your available NUM balance', 'error');
+  if (sendAsset === 'NUM' && value > balance) return addToast('Amount exceeds your available NUM balance', 'error');
+  if (sendAsset !== 'NUM' && value > (pegged[sendAsset] || 0)) return addToast(`Amount exceeds your available ${sendAsset} balance`, 'error');
   try {
     setSending(true);
+    if (sendAsset !== 'NUM') {
+      await authedJson(user, '/api/coins/transfer-pegged', { method: 'POST', body: JSON.stringify({ recipient: to, asset: sendAsset, amount: value }) });
+      addToast(`Sent ${value} ${sendAsset} to @${to}`, 'success');
+      setAmount('');
+      setRecipient('');
+      await refreshPegged();
+      setActiveTab('overview');
+      return;
+    }
     const res = await fetch('/api/wallet/transfer', {
       method: 'POST',
       headers: {
@@ -252,6 +266,7 @@ const balance = wallet?.balance ?? 0;
     balance,
     ready: Boolean(user?.token)
   });
+const availableToSend = sendAsset === 'NUM' ? balance : (pegged[sendAsset] || 0);
 const pending = wallet?.pendingBalance ?? 0;
 const locked = wallet?.lockedBalance ?? 0;
 
@@ -276,6 +291,8 @@ const locked = wallet?.lockedBalance ?? 0;
                 </span>
               </div>
               <h2 className="text-xl font-bold text-white mt-1">@{user?.username || 'guest'}'s Balance</h2>
+              <BalanceChips className="mt-2" numBalance={wallet?.balance} pegged={pegged} />
+              {peggedError && <p role="alert" className="mt-1 text-[11px] text-rose-300">Pegged balances unavailable: {peggedError}</p>}
             </div>
           </div>
           <button
@@ -291,7 +308,7 @@ const locked = wallet?.lockedBalance ?? 0;
         <div className="px-6 pt-4 flex space-x-2 border-b border-slate-800 bg-slate-900/40">
           {[
             { id: 'overview', label: 'Wallet Overview' },
-            { id: 'send', label: 'Send NUM' },{ id: 'convert', label: 'Convert Native' },
+            { id: 'send', label: 'Send' },{ id: 'convert', label: 'Convert Native' },
             { id: 'withdraw', label: 'Withdraw Native' }
           ].map(t => (
             <button
@@ -537,6 +554,10 @@ const locked = wallet?.lockedBalance ?? 0;
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3">
                 <div>
+                  <label className="text-xs text-slate-400 block mb-1">Asset:</label>
+                  <select value={sendAsset} onChange={(e) => setSendAsset(e.target.value)} aria-label="Asset to send" className="w-full mb-3 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 font-mono text-xs text-white focus:outline-none focus:border-orange-500">
+                    <option value="NUM">NUM</option><option value="sNUM">sNUM (Silver NUM)</option><option value="gNUM">gNUM (Gold NUM)</option>
+                  </select>
                   <label className="text-xs text-slate-400 block mb-1">Recipient Username or Wallet ID:</label>
                   <input
                     type="text"
@@ -552,8 +573,8 @@ const locked = wallet?.lockedBalance ?? 0;
 
                 <div>
                   <div className="flex justify-between text-xs text-slate-400 mb-1">
-                    <span>Amount (NUM):</span>
-                    <span className="font-mono">Available: {balance.toFixed(4)} NUM</span>
+                    <span>Amount ({sendAsset}):</span>
+                    <span className="font-mono">Available: {(sendAsset === 'NUM' ? balance : (pegged[sendAsset] || 0)).toFixed(4)} {sendAsset}</span>
                   </div>
                   <div className="relative">
                     <input
@@ -564,7 +585,7 @@ const locked = wallet?.lockedBalance ?? 0;
                       className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 font-mono text-base text-white focus:outline-none focus:border-orange-500"
                     />
                     <button
-                      onClick={() => setAmount(balance.toString())}
+                      onClick={() => setAmount(String(sendAsset === 'NUM' ? balance : (pegged[sendAsset] || 0)))}
                       className="absolute right-3 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-orange-400"
                     >
                       MAX
@@ -575,11 +596,11 @@ const locked = wallet?.lockedBalance ?? 0;
 
               <button
                 onClick={handleSend}
-                disabled={sending || !(Number(amount) > 0) || Number(amount) > balance || !recipient.trim() || balance <= 0}
+                disabled={sending || (sendAsset !== 'NUM' && Boolean(peggedError)) || !(Number(amount) > 0) || Number(amount) > availableToSend || !recipient.trim() || availableToSend <= 0}
                 className="w-full py-3 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 disabled:opacity-40 text-white font-bold text-xs shadow-xl shadow-orange-700/20 transition-all flex items-center justify-center space-x-2"
               >
                 <Send className="w-4 h-4" />
-                <span>{sending ? 'Broadcasting Transfer...' : `Send ${amount || 0} NUM`}</span>
+                <span>{sending ? 'Broadcasting Transfer...' : `Send ${amount || 0} ${sendAsset}`}</span>
               </button>
             </div>
           )}

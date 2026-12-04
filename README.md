@@ -32,12 +32,22 @@ building an online desktop installer.
   according to their terms. Guild treasuries accept NUM, sNUM, and gNUM;
   belligerents can dispatch armies to opposing territory from the War Room,
   inspect war-scoped battle logs, and include NUM or pegged-asset reparations
-  when surrender is accepted.
+  when surrender is accepted. A surrender may specify one reparations asset;
+  NUM settlement waits for chain confirmation, while pegged transfers settle
+  immediately.
 - **Markets and finance:** List plots for direct sale, bid in asset auctions,
-  manage NUM deposits and interest, and trade whole stock shares.
+  manage NUM deposits and interest, trade whole stock shares, or list and buy
+  sNUM/gNUM using NUM.
+- **Coins and pegged assets:** View native NUM, sNUM, and gNUM balances in the
+  wallet and Coin Collection. Owned GPU-minted Crown Coins can be melted into
+  their displayed rarity-pegged sNUM/gNUM value; pegged balances can also be
+  used to mint available Crown Coins. Player transfers and guild treasuries
+  support sNUM and gNUM.
 - **Numista and desktop:** Use the browser RandomX miner and configured PPLNS
-  Stratum pool. The Windows All-in-One app provides Game, Node, Mining, Wallet,
-  and Explorer tabs; the online installer connects to a shared hosted game.
+  Stratum pool, or connect a SHA-256 GPU miner to the GPU Stratum sidecar for
+  game Crown Coin rewards. The Windows All-in-One app provides Game, Node,
+  Mining, Wallet, and Explorer tabs; the online installer connects to a shared
+  hosted game.
 - **Assets and artwork:** Confirmed deeds, equipment, resource/metal assets,
   and battle reports can be represented on chain where supported. Six local
   sprite atlases supply settlement, resource, troop, equipment, and treasure
@@ -210,10 +220,25 @@ collateral, or a redemption promise.
   Stratum pool or another configured endpoint. The pool uses the rates above;
   actual block rewards come from the connected node when available. The legacy
   REST mining-job/share endpoints remain disabled.
+- GPU mining uses a separate SHA-256 Stratum listener (default TCP port `3334`)
+  and is shown alongside the CPU miner in the Mining view. The GPU stats and
+  block-winner feed are available there; successful GPU blocks mint random
+  Crown Coin collectibles that can back sNUM or gNUM. GPU blocks are game-side
+  rewards: they are not submitted to the Numista daemon and do not pay native
+  NUM. Remote miners need a server-reachable hostname/IP and the configured
+  port exposed by the operator. See
+  [Mining limitations](./MINING_LIMITATIONS.md) for miner setup, environment
+  settings, and operational caveats.
+- The Coin Collection includes a Treasury Vault and sNUM/gNUM marketplace.
+  Melting or minting shows the coin's exact pegged value before confirmation.
+  Pegged assets can also be sent from the wallet and contributed to or
+  withdrawn from guild treasuries; direct plot and auction payments remain
+  separate marketplace features.
 - The Windows **Online Installer** connects to a shared hosted game. The
   **All-in-One Desktop App** adds Game, Node, Mining, Wallet, and Explorer tabs,
   local wallet creation/opening, confirmed NUM sends, and solo mining after the
-  local node synchronizes.
+  local node synchronizes. It checks for Stratum port conflicts at startup and
+  reports whether the GPU sidecar port is accepting connections.
 - The game supports `simulate`, `live`, `auto`, and `off` chain modes. See
   [Chain modes](#chain-modes) for their behavior and mainnet requirements.
 - The administrator dashboard shows chain readiness, in-game/native NUM supply
@@ -224,6 +249,109 @@ Live operations require a compatible Numista daemon and authenticated wallet
 RPC. Keep both services private. Mainnet configuration and asset identity are
 validated before chain operations are enabled; simulation is for development
 and testing only.
+
+## 🧪 Experimental Testnet: Solana-Style Layer-2 (Fast Mode) & L1 Privacy Bridge
+
+> **Status: proposed experimental design, not implemented in this checkout.**
+> The L2 runtime, UI flag/API routing, validators, bridge, ports, and commands
+> below are a target specification only. No `server/l2-solana/` runtime,
+> `scripts/start-l2-testnet.sh`, or L2 test runner is present here. Do not treat
+> these instructions as a running testnet, a live bridge, or production-ready
+> consensus.
+
+### Dual-layer game modes
+
+The planned client will let players choose between two distinct execution
+layers:
+
+| Mode | Intended behavior |
+| --- | --- |
+| **L1 Privacy Mode** | Classic Numista Layer 1, using stealth addresses and RingCT for private on-chain transfers. |
+| **L2 Fast Solana Mode** | Experimental, transparent `numL2_...` accounts with approximately one-second slots and instant game-layer finality. The goal is parity for plots, economy, guilds, wars, marketplace, and NFTs. |
+
+The L2 mode is intended for fast gameplay and is separate from Numista L1
+privacy. L2 account activity is transparent; it does not inherit L1 stealth
+address or RingCT privacy. Full gameplay parity and instant finality are design
+goals, not verified behavior in this checkout.
+
+The planned frontend opt-in is the Vite build-time flag
+`VITE_ENABLE_L2_EXPERIMENT=true` (for example, in a local `.env.local` file).
+When enabled, L2 API requests are intended to carry the
+`X-Game-Layer: l2` header so the server can route them to the L2 runtime. Neither
+the flag nor the header routing is currently implemented.
+
+### Solana-style runtime, programs, NFTs, and tokenomics
+
+The proposed runtime is organized around these built-in programs:
+
+| Program | Planned responsibility |
+| --- | --- |
+| `SystemProgram` | L2 account creation and native `L2-NUM` transfers. |
+| `TokenProgram` | `L2-NUM`, `sNUM`, and `gNUM` token balances and transfers. |
+| `MetaplexNftProgram` | NFT minting, metadata, programmable collections, and 10% creator royalties. |
+| `WorldtycoonGameProgram` | Game state and actions for plots, economy, guilds, wars, marketplace, and game assets. |
+
+The target slot cadence is **1 second**. The proposed genesis policy credits
+**10 L2-NUM per block to the genesis administrator**; this is L2 issuance, not
+native NUM mined on Numista L1. L2-to-L1 withdrawals must be capped by verified
+L1 backing, so unbacked L2 issuance cannot authorize withdrawals that drain L1
+liquidity. These programs, issuance rules, and withdrawal controls are not yet
+available to run or audit.
+
+### Hybrid consensus: stake validators and GPU checkpoint provers
+
+The intended consensus model combines:
+
+- **Proof of Stake:** Validators stake L2-NUM and participate in slot
+  finalization through `stake_deposit`, `stake_delegate`, and `stake_unstake`.
+- **GPU checkpoint proofs:** GPU miners connect to the planned
+  `stratum+tcp://<host>:3335` endpoint to seal epoch checkpoints and earn
+  Proof-of-GPU-Work Numista NFT drops.
+
+This design separates fast slot finality from GPU-produced epoch checkpoints.
+The staking instructions, validator implementation, Stratum listener, and NFT
+rewards are not present in this checkout.
+
+### L1 privacy ↔ L2 transparency bridge and state anchoring
+
+The proposed two-way bridge is intended to provide:
+
+1. **Shielded L1 → L2 deposits:** Players deposit through Numista payment-ID
+   integrated addresses, then receive the corresponding transparent L2
+   balance after the deposit is verified.
+2. **L2 → L1 withdrawals:** Players request a withdrawal from L2 and receive
+   Numista L1 funds at a stealth address, subject to the verified-backing cap.
+3. **State anchoring:** Periodic L2 Merkle state roots are anchored to Numista
+   L1 under the planned **Hardfork v2** integration.
+
+The bridge, payment-ID deposit flow, stealth withdrawal flow, Merkle anchoring,
+and Hardfork v2 integration are design requirements only; no live or testnet
+bridge is available in this repository.
+
+### Isolated testnet ports and quick start
+
+The planned testnet port allocation is:
+
+| Service | Planned port |
+| --- | ---: |
+| L1 fork testnet P2P | `58080` |
+| L1 fork RPC | `58081` |
+| L2 Solana-style RPC / WebSocket | `58899` |
+| L2 GPU Stratum | `3335` |
+
+These are intended to be isolated from the existing live-mainnet configuration:
+Numista ports `48080`–`48083` and the existing GPU Stratum port `3334` must
+remain untouched. The testnet ports are not currently bound by this checkout.
+
+The planned launch and test commands are:
+
+```bash
+./scripts/start-l2-testnet.sh
+node server/l2-solana/test-solana-l2.mjs
+```
+
+Both referenced files are currently absent, so these commands will not run
+until the L2 testnet implementation and its tests are added.
 
 ## Project structure
 
@@ -338,8 +466,9 @@ RPC details. Its testnet scripts and ports are not mainnet configuration.
 | `npm start` | Start the Express server |
 | `npm run test:simulated-e2e` | Run the simulated signup-to-conquest and regression suite |
 
-The simulated integration suite starts its own test server and exercises guilds,
-pegged treasury contributions, NUM and pegged surrender reparations,
+The desktop tests cover Electron wallet IPC and GPU-sidecar port preflight/status.
+The simulated integration suite starts its own test server and exercises
+guilds, pegged treasury contributions, NUM and pegged surrender reparations,
 collateralized treaty settlement and breach, war declarations, war-scoped battle
 launch/log routes, marching and recall, as well as claims, upgrades through
 level 10, resources, owner-issued metal assets, equipment, and transaction

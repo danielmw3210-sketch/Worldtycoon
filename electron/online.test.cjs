@@ -275,7 +275,7 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
     });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(lockCalls, 1);
-    const sender = { mainFrame: { url: 'http://127.0.0.1:49152/' } };
+    const sender = { mainFrame: { url: 'https://game.example.com/' } };
     const event = { sender, senderFrame: sender.mainFrame };
     const result = await handlers['numista:create-wallet'](
       event,

@@ -346,7 +346,11 @@ if (!SINGLE_INSTANCE_LOCK) {
       throw new Error('Desktop node IPC is available only to the main game window.');
     }
     const url = new URL(event.senderFrame.url);
-    if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.port !== process.env.PORT) {
+    const isTrustedMainnetUrl = networkMode === 'mainnet' && process.env.WORLD_TYCOON_SERVER_URL &&
+      url.origin === new URL(process.env.WORLD_TYCOON_SERVER_URL).origin;
+    const isTrustedTestnetUrl = networkMode === 'testnet' && url.protocol === 'http:' &&
+      url.hostname === '127.0.0.1' && url.port === process.env.PORT;
+    if (!isTrustedMainnetUrl && !isTrustedTestnetUrl) {
       throw new Error('Desktop node IPC is restricted to the local game window.');
     }
   }
@@ -425,17 +429,14 @@ if (!SINGLE_INSTANCE_LOCK) {
     process.env.WORLD_TYCOON_NETWORK_MODE = mode;
     process.env.NUMISTA_SESSION_SECRET ||= crypto.randomBytes(32).toString('hex');
     process.env.NUMISTA_STARTUP_LOG = startupLogPath;
-    process.env.PORT = process.env.PORT || String(await reservePort());
 
     if (mode === 'mainnet') {
       const userDataPath = app.getPath('userData');
-      process.env.NUMISTA_DATA_DIR = path.join(userDataPath, 'data');
       process.env.NUMISTA_NETWORK = 'mainnet';
       process.env.NUMISTA_CHAIN_MODE = 'live';
-      process.env.NUMISTA_DAEMON_RPC = 'http://127.0.0.1:48081';
-      process.env.L2_RPC_URL = 'http://127.0.0.1:58899';
-      process.env.WORLD_TYCOON_SERVER_URL = worldtycoonServerUrl || process.env.WORLD_TYCOON_SERVER_URL ||
-        'https://me.tail6f9a35.ts.net:10000';
+      process.env.WORLD_TYCOON_SERVER_URL = worldtycoonServerUrl || process.env.WORLD_TYCOON_SERVER_URL || '';
+      delete process.env.NUMISTA_DAEMON_RPC;
+      delete process.env.L2_RPC_URL;
       node = new LocalNodeController({
         userDataPath,
         isPackaged: app.isPackaged,
@@ -451,6 +452,7 @@ if (!SINGLE_INSTANCE_LOCK) {
         if (entry.reason) console.warn(`[desktop] ${name} Stratum listener disabled: ${entry.reason}`);
       }
     } else {
+      process.env.PORT = process.env.PORT || String(await reservePort());
       const testnetDir = path.join(app.getPath('appData'), 'Worldtycoon', 'l2-testnet');
       const runtimeData = path.join(testnetDir, 'runtime');
       fs.mkdirSync(testnetDir, { recursive: true, mode: 0o700 });
@@ -489,7 +491,9 @@ if (!SINGLE_INSTANCE_LOCK) {
   async function openGameWindow() {
     writeStartupLog(startupLogPath, 'allinone', 'status', 'Starting the game window.');
     const { startGame } = require('./main.cjs');
-    await startGame();
+    await startGame({
+      hostedServiceUrl: networkMode === 'mainnet' ? process.env.WORLD_TYCOON_SERVER_URL : undefined
+    });
     writeStartupLog(startupLogPath, 'allinone', 'status', 'Game window is visible.');
   }
 
@@ -550,7 +554,7 @@ if (!SINGLE_INSTANCE_LOCK) {
     return node.getStatus();
   });
   handle('numista:get-gpu-sidecar-status', () => getSidecarStatus(stratumReport));
-  handle('numista:get-api-base-url', () => networkMode === 'testnet'
+  handle('allinone:get-api-base-url', () => networkMode === 'testnet'
     ? `http://127.0.0.1:${process.env.PORT}`
     : process.env.WORLD_TYCOON_SERVER_URL);
   handle('numista:start-node', () => { requireMainnetMode(); return node.start(); });

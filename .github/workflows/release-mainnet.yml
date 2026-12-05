@@ -1,0 +1,57 @@
+name: All-in-One Mainnet Release
+
+on:
+  push:
+    tags:
+      - 'v1.1.0'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: Stable release tag (for example v1.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full test suite
+        run: npm test
+
+      - name: Verify the L2 runtime startup
+        run: npm run l2:test
+
+      - name: Package All-in-One Windows installer
+        run: node scripts/build-allinone.mjs
+
+      - name: Verify installer exists
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -Path 'steam-build/allinone' -Filter '*.exe' -File | Select-Object -First 1
+          if (-not $installer) {
+            throw 'The All-in-One packaging step produced no Windows installer.'
+          }
+
+      - name: Publish stable release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag_name || github.ref_name }}
+          name: Worldtycoon v1.1.0 Mainnet
+          prerelease: false
+          files: steam-build/allinone/*.exe
+          generate_release_notes: true

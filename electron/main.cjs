@@ -31,33 +31,84 @@ async function waitForApi(origin, fetchImpl = fetch) {
   throw new Error(`The local game server did not start in time${lastError ? `: ${lastError.message}` : '.'}`);
 }
 
-async function startGame({ startServer = () => import('../server/index.js'), fetchImpl = fetch } = {}) {
-  const startupLogPath = process.env.NUMISTA_STARTUP_LOG || path.join(app.getPath('userData'), 'allinone-startup.log');
-  const dataDir = process.env.NUMISTA_DATA_DIR || path.join(app.getPath('userData'), 'data');
-  writeStartupLog(startupLogPath, 'game-server', 'status', 'Preparing local game data directory.');
-  fs.mkdirSync(dataDir, { recursive: true });
-
-  process.env.WORLD_TYCOON_DESKTOP = '1';
-  process.env.NUMISTA_DATA_DIR = dataDir;
-  process.env.NUMISTA_NETWORK ||= 'testnet';
-  process.env.NUMISTA_CHAIN_MODE ||= 'simulate';
-  process.env.NUMISTA_SESSION_SECRET ||= crypto.randomBytes(32).toString('hex');
-  process.env.PORT = String(await reservePort());
-
-  const origin = `http://127.0.0.1:${process.env.PORT}`;
-  writeStartupLog(startupLogPath, 'game-server', 'status', `Starting Express server at ${origin}; waiting for readiness.`);
+function configuredHostedGameUrl(value) {
+  let url;
   try {
-    await startServer();
-    await waitForApi(origin, fetchImpl);
-    writeStartupLog(startupLogPath, 'game-server', 'status', 'Express server is ready.');
-  } catch (error) {
-    writeStartupLog(startupLogPath, 'game-server', 'error', error.stack || error.message);
-    throw new Error(`Game server failed to start: ${error.message}. See ${startupLogPath} for details.`);
+    url = new URL(value);
+  } catch {
+    throw new Error('WORLD_TYCOON_SERVER_URL must be a public HTTPS origin.');
+  }
+  if (url.protocol !== 'https:' || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('WORLD_TYCOON_SERVER_URL must be a public HTTPS origin without credentials, a path, query or fragment.');
+  }
+  return url.origin;
+}
+
+async function waitForHostedService(origin, fetchImpl = fetch) {
+  let lastError;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      const response = await fetchImpl(`${origin}/`, { signal: AbortSignal.timeout(1000) });
+      if (response.ok) return;
+      lastError = new Error(`Hosted game service returned HTTP ${response.status}.`);
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error(`The hosted game service did not become available${lastError ? `: ${lastError.message}` : '.'}`);
+}
+
+async function startGame({
+  startServer = () => import('../server/index.js'),
+  fetchImpl = fetch,
+  hostedServiceUrl = process.env.WORLD_TYCOON_SERVER_URL
+} = {}) {
+  const startupLogPath = process.env.NUMISTA_STARTUP_LOG || path.join(app.getPath('userData'), 'allinone-startup.log');
+  process.env.WORLD_TYCOON_DESKTOP = '1';
+  const isHostedMainnet = process.env.NUMISTA_ALL_IN_ONE === '1' &&
+    process.env.WORLD_TYCOON_NETWORK_MODE === 'mainnet';
+  let origin;
+  let gameUrl;
+
+  if (isHostedMainnet) {
+    origin = configuredHostedGameUrl(hostedServiceUrl);
+    writeStartupLog(startupLogPath, 'game-server', 'status', `Checking hosted game service at ${origin}.`);
+    try {
+      await waitForHostedService(origin, fetchImpl);
+      writeStartupLog(startupLogPath, 'game-server', 'status', 'Hosted game service is ready.');
+    } catch (error) {
+      writeStartupLog(startupLogPath, 'game-server', 'error', error.stack || error.message);
+      throw new Error(`Could not connect to the hosted game service: ${error.message}. See ${startupLogPath} for details.`);
+    }
+    gameUrl = origin;
+  } else {
+    const dataDir = process.env.NUMISTA_DATA_DIR || path.join(app.getPath('userData'), 'data');
+    writeStartupLog(startupLogPath, 'game-server', 'status', 'Preparing local game data directory.');
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    process.env.NUMISTA_DATA_DIR = dataDir;
+    process.env.NUMISTA_NETWORK ||= 'testnet';
+    process.env.NUMISTA_CHAIN_MODE ||= 'simulate';
+    process.env.NUMISTA_SESSION_SECRET ||= crypto.randomBytes(32).toString('hex');
+    process.env.PORT = String(await reservePort());
+
+    origin = `http://127.0.0.1:${process.env.PORT}`;
+    writeStartupLog(startupLogPath, 'game-server', 'status', `Starting Express server at ${origin}; waiting for readiness.`);
+    try {
+      await startServer();
+      await waitForApi(origin, fetchImpl);
+      writeStartupLog(startupLogPath, 'game-server', 'status', 'Express server is ready.');
+    } catch (error) {
+      writeStartupLog(startupLogPath, 'game-server', 'error', error.stack || error.message);
+      throw new Error(`Game server failed to start: ${error.message}. See ${startupLogPath} for details.`);
+    }
+    gameUrl = process.env.WORLD_TYCOON_NETWORK_MODE === 'testnet'
+      ? `${origin}/?network=testnet`
+      : origin;
   }
 
-  const gameUrl = process.env.WORLD_TYCOON_NETWORK_MODE === 'testnet'
-    ? `${origin}/?network=testnet`
-    : origin;
   writeStartupLog(startupLogPath, 'game-window', 'status', `Creating game window for ${gameUrl}.`);
   const window = new BrowserWindow({
     width: 1440,
@@ -83,7 +134,7 @@ async function startGame({ startServer = () => import('../server/index.js'), fet
     return { action: 'deny' };
   });
   window.webContents.on('will-navigate', (event, url) => {
-    if (url.startsWith(`${origin}/`)) return;
+    if (new URL(url).origin === origin) return;
     event.preventDefault();
     if (url.startsWith('https://')) shell.openExternal(url);
   });

@@ -1,13 +1,13 @@
-name: All-in-One L2 Testnet Release
+name: All-in-One Testnet Prerelease
 
 on:
   push:
     tags:
-      - 'v*-l2-testnet'
+      - 'v*-testnet'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: New release tag (for example v1.1.0-l2-testnet)
+        description: New prerelease tag (for example v1.1.0-testnet)
         required: true
         type: string
 
@@ -56,7 +56,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag_name || github.ref_name }}
-          name: Worldtycoon Experimental L2 Testnet
+          name: Worldtycoon v1.1.0 Testnet
           prerelease: true
           files: steam-build/allinone/*.exe
           generate_release_notes: true

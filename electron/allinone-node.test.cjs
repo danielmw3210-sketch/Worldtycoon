@@ -549,7 +549,7 @@ test('preload exposes only the narrow desktop IPC methods', async () => {
   await exposed.api.getWalletSeed('wallet', 'password');
   await exposed.api.sendLocalCoins('wallet', 'password', rewardAddress, 1);
   assert.deepEqual(calls, [
-    ['numista:get-api-base-url'],
+    ['allinone:get-api-base-url'],
     ['allinone:choose-network', 'testnet'],
     ['allinone:open-network-loader'],
     ['allinone:get-network-mode'],
@@ -629,7 +629,10 @@ test('All-in-One app opens the hosted game without starting the local node', asy
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(nodeStartCalls, 0);
   assert.equal(mainLoaded, true);
-  assert.ok(Number(env.PORT) > 0 && Number(env.PORT) <= 65535);
+  assert.equal(env.PORT, undefined);
+  assert.equal(env.NUMISTA_DAEMON_RPC, undefined);
+  assert.equal(env.L2_RPC_URL, undefined);
+  assert.equal(env.WORLD_TYCOON_SERVER_URL, 'https://me.tail6f9a35.ts.net:10000');
   assert.match(menuTemplate[0].submenu[0].label, /Mainnet/);
 });
 
@@ -640,6 +643,8 @@ async function verifyLoaderToGameWindow(mode) {
   let loadedMain = false;
   let l2Options;
   let l2Started = false;
+  const hostedChecks = [];
+  let localServerStarts = 0;
   let gameWindow;
   let gameWindowReadyWhenLoaderClosed = false;
   const env = { NUMISTA_ALL_IN_ONE: '1' };
@@ -686,6 +691,8 @@ async function verifyLoaderToGameWindow(mode) {
         gameWindow = this;
       }
       async loadURL(url) {
+        if (mode === 'mainnet') assert.deepEqual(hostedChecks, ['https://game.example.com/']);
+        if (mode === 'testnet') assert.equal(l2Started, true);
         this.url = url;
         process.nextTick(() => this.emit('ready-to-show'));
       }
@@ -711,6 +718,7 @@ async function verifyLoaderToGameWindow(mode) {
     process: { env, platform: 'linux' },
     module: gameModule,
     __dirname,
+    URL,
     AbortSignal,
     fetch,
     setTimeout,
@@ -749,22 +757,35 @@ async function verifyLoaderToGameWindow(mode) {
         };
         if (name === './main.cjs') {
           return {
-            startGame: () => gameModule.exports.startGame({
-              startServer: () => new Promise(resolve => {
-                const distDir = path.join(root, 'dist');
-                fs.mkdirSync(distDir, { recursive: true });
-                fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><title>Worldtycoon packaged UI</title>');
-                const app = express();
-                app.use(express.static(distDir));
-                expressServer = app.listen(Number(env.PORT), '127.0.0.1', resolve);
-              }),
-              fetchImpl: async (...args) => {
-                const response = await fetch(...args);
-                assert.equal(response.status, 200);
-                assert.match(await response.clone().text(), /Worldtycoon packaged UI/);
-                return response;
-              }
-            }).then(() => { loadedMain = true; })
+            startGame: options => {
+                assert.equal(options.hostedServiceUrl, mode === 'mainnet' ? 'https://game.example.com' : undefined);
+                return gameModule.exports.startGame({
+                  ...options,
+                  startServer: () => {
+                    localServerStarts += 1;
+                    if (mode === 'mainnet') assert.fail('Mainnet must not start a local Express server');
+                    assert.equal(l2Started, true, 'Testnet L2 must be ready before starting the local game server');
+                    return new Promise(resolve => {
+                      const distDir = path.join(root, 'dist');
+                      fs.mkdirSync(distDir, { recursive: true });
+                      fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><title>Worldtycoon packaged UI</title>');
+                      const app = express();
+                      app.use(express.static(distDir));
+                      expressServer = app.listen(Number(env.PORT), '127.0.0.1', resolve);
+                    });
+                  },
+                  fetchImpl: mode === 'mainnet' ? async url => {
+                    hostedChecks.push(url);
+                    assert.equal(url, 'https://game.example.com/');
+                    return { ok: true, status: 200 };
+                  } : async (...args) => {
+                    const response = await fetch(...args);
+                    assert.equal(response.status, 200);
+                    assert.match(await response.clone().text(), /Worldtycoon packaged UI/);
+                    return response;
+                  }
+                }).then(() => { loadedMain = true; });
+            }
           };
         }
         throw new Error(`Unexpected require: ${name}`);
@@ -793,19 +814,37 @@ async function verifyLoaderToGameWindow(mode) {
     } else {
       assert.equal(env.NUMISTA_NETWORK, 'mainnet');
       assert.equal(env.NUMISTA_CHAIN_MODE, 'live');
-      assert.equal(env.NUMISTA_DATA_DIR, path.join(root, 'userData', 'data'));
       assert.equal(env.WORLD_TYCOON_SERVER_URL, 'https://game.example.com');
+      assert.equal(env.NUMISTA_DAEMON_RPC, undefined);
+      assert.equal(env.L2_RPC_URL, undefined);
       assert.equal(l2Options, undefined);
-      assert.equal(fs.existsSync(path.join(root, 'userData', 'data')), true);
+      assert.deepEqual(hostedChecks, ['https://game.example.com/']);
+      assert.equal(localServerStarts, 0);
+      assert.equal(env.PORT, undefined);
     }
-    assert.ok(Number(env.PORT) > 0 && Number(env.PORT) <= 65535);
+    if (mode === 'testnet') {
+      assert.ok(Number(env.PORT) > 0 && Number(env.PORT) <= 65535);
+      assert.equal(localServerStarts, 1);
+      assert.deepEqual(hostedChecks, []);
+    }
     assert.equal(env.NUMISTA_STARTUP_LOG, path.join(root, 'userData', 'allinone-startup.log'));
     assert.equal(loadedMain, true);
     assert.equal(gameWindow.shown, true);
     assert.equal(gameWindow.focused, true);
     assert.equal(gameWindow.options.show, true);
-    assert.equal(new URL(gameWindow.url).origin, `http://127.0.0.1:${env.PORT}`);
+    assert.equal(new URL(gameWindow.url).origin, mode === 'testnet'
+      ? `http://127.0.0.1:${env.PORT}`
+      : 'https://game.example.com');
     assert.equal(new URL(gameWindow.url).search, mode === 'testnet' ? '?network=testnet' : '');
+    const sender = { mainFrame: { url: gameWindow.url } };
+    const apiBaseUrl = await handlers.get('allinone:get-api-base-url')({
+      sender,
+      senderFrame: sender.mainFrame
+    });
+    assert.equal(apiBaseUrl, mode === 'testnet'
+      ? `http://127.0.0.1:${env.PORT}`
+      : 'https://game.example.com');
+    assert.equal(l2Started, mode === 'testnet');
     assert.equal(gameWindowReadyWhenLoaderClosed, true);
   } finally {
     if (expressServer?.listening) await new Promise(resolve => expressServer.close(resolve));
@@ -813,8 +852,8 @@ async function verifyLoaderToGameWindow(mode) {
   }
 }
 
-test('network loader opens the Mainnet game window after Express and dist readiness', () =>
+test('network loader verifies hosted Mainnet service before opening the game window', () =>
   verifyLoaderToGameWindow('mainnet'));
 
-test('network loader opens the isolated Testnet game window after L2, Express, and dist readiness', () =>
+test('network loader verifies local L2 before starting the isolated Testnet game server', () =>
   verifyLoaderToGameWindow('testnet'));

@@ -167,7 +167,7 @@ async function startGame({
   });
 
   if (process.env.NUMISTA_PACKAGED_SMOKE_TEST === '1') {
-    window.webContents.on('console-message', (_event, details) => {
+    window.webContents.on('console-message', (_event, ...details) => {
       writeStartupLog(startupLogPath, 'renderer-console', 'message', JSON.stringify(details));
     });
     window.webContents.on('render-process-gone', (_event, details) => {

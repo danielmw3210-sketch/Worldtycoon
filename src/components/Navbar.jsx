@@ -36,6 +36,7 @@ export default function Navbar() {
     addToast,
     gameLayer,
     l2Account,
+    l2Status,
     switchGameLayer,
     l2ExperimentEnabled
   } = useGame();

@@ -166,6 +166,19 @@ async function startGame({
     }
   });
 
+  if (process.env.NUMISTA_PACKAGED_SMOKE_TEST === '1') {
+    window.webContents.on('console-message', (_event, details) => {
+      writeStartupLog(startupLogPath, 'renderer-console', 'message', JSON.stringify(details));
+    });
+    window.webContents.on('render-process-gone', (_event, details) => {
+      writeStartupLog(startupLogPath, 'renderer', 'gone', JSON.stringify(details));
+    });
+    window.webContents.on('did-fail-load', (_event, code, description, validatedUrl, isMainFrame) => {
+      writeStartupLog(startupLogPath, 'renderer', 'load-error',
+        `mainFrame=${isMainFrame} code=${code} url=${validatedUrl}: ${description}`);
+    });
+  }
+
   if (process.env.NUMISTA_DEBUG === '1' || process.env.NODE_ENV === 'development') {
     window.webContents.openDevTools();
   }

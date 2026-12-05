@@ -3,6 +3,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('numistaDesktop', Object.freeze({
   getApiBaseUrl: () => ipcRenderer.invoke('numista:get-api-base-url'),
   chooseNetwork: network => ipcRenderer.invoke('allinone:choose-network', network),
+  onStartupError: callback => {
+    if (typeof callback !== 'function') throw new TypeError('Startup error listener must be a function.');
+    const listener = (_event, message) => callback(String(message));
+    ipcRenderer.on('allinone:startup-error', listener);
+    return () => ipcRenderer.removeListener('allinone:startup-error', listener);
+  },
   openNetworkLoader: () => ipcRenderer.invoke('allinone:open-network-loader'),
   getNetworkMode: () => ipcRenderer.invoke('allinone:get-network-mode'),
   getGpuSidecarStatus: () => ipcRenderer.invoke('numista:get-gpu-sidecar-status'),

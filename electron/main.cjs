@@ -17,14 +17,18 @@ function reservePort() {
 }
 
 async function waitForApi(origin, fetchImpl = fetch) {
+  let lastError;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
-      const response = await fetchImpl(`${origin}/api/plots`, { signal: AbortSignal.timeout(1000) });
+      const response = await fetchImpl(`${origin}/`, { signal: AbortSignal.timeout(1000) });
       if (response.ok) return;
-    } catch {}
+      lastError = new Error(`Local game server returned HTTP ${response.status}.`);
+    } catch (error) {
+      lastError = error;
+    }
     await new Promise(resolve => setTimeout(resolve, 200));
   }
-  throw new Error('The local game server did not start in time.');
+  throw new Error(`The local game server did not start in time${lastError ? `: ${lastError.message}` : '.'}`);
 }
 
 async function startGame({ startServer = () => import('../server/index.js'), fetchImpl = fetch } = {}) {
@@ -63,7 +67,7 @@ async function startGame({ startServer = () => import('../server/index.js'), fet
     title: 'Worldtycoon',
     autoHideMenuBar: true,
     backgroundColor: '#0b0e14',
-    show: false,
+    show: true,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,

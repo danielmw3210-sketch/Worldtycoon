@@ -385,6 +385,7 @@ if (!SINGLE_INSTANCE_LOCK) {
       }
     });
     loaderWindow.on('closed', () => {
+      writeStartupLog(startupLogPath, 'network-loader', 'status', 'Network loader window closed.');
       loaderWindow = null;
       if (loaderResolve) {
         const resolve = loaderResolve;
@@ -392,7 +393,12 @@ if (!SINGLE_INSTANCE_LOCK) {
         resolve(null);
       }
     });
-    loaderWindow.loadFile(path.join(__dirname, 'network-loader.html'));
+    writeStartupLog(startupLogPath, 'network-loader', 'status', `Opening network loader (${purpose}).`);
+    loaderWindow.loadFile(path.join(__dirname, 'network-loader.html')).then(() => {
+      writeStartupLog(startupLogPath, 'network-loader', 'status', 'Network loader is ready.');
+    }).catch(error => {
+      reportStartupError('network-loader', error);
+    });
   }
 
   function showNetworkLoader(purpose = 'switch') {
@@ -517,6 +523,7 @@ if (!SINGLE_INSTANCE_LOCK) {
       return { changed: true };
     }
     try {
+      writeStartupLog(startupLogPath, 'network-loader', 'status', `Selected ${mode}.`);
       await activateNetwork(mode);
       await openGameWindow();
     } catch (error) {
@@ -525,6 +532,7 @@ if (!SINGLE_INSTANCE_LOCK) {
     }
     const resolve = loaderResolve;
     loaderResolve = null;
+    writeStartupLog(startupLogPath, 'network-loader', 'status', 'Game window is ready; closing network loader.');
     loaderWindow.close();
     resolve?.(mode);
     return { started: true, mode };
@@ -565,6 +573,26 @@ if (!SINGLE_INSTANCE_LOCK) {
   let stratumReport = null;
   let shutdownPromise;
   let shutdownComplete = false;
+  let fatalStartupErrorReported = false;
+  function reportStartupError(source, value) {
+    const error = value instanceof Error ? value : new Error(String(value));
+    writeStartupLog(startupLogPath, source, 'error', error.stack || error.message);
+    if (loaderWindow && !loaderWindow.isDestroyed()) {
+      loaderWindow.webContents.send('allinone:startup-error', error.message);
+    }
+    if (!fatalStartupErrorReported) {
+      fatalStartupErrorReported = true;
+      dialog.showErrorBox('Worldtycoon All-in-One startup failed', error.message);
+    }
+  }
+  process.on?.('uncaughtException', error => {
+    reportStartupError('uncaughtException', error);
+    app.quit();
+  });
+  process.on?.('unhandledRejection', error => {
+    reportStartupError('unhandledRejection', error);
+    app.quit();
+  });
   app.on('before-quit', event => {
     if (shutdownComplete) return;
     event.preventDefault();

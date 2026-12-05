@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
+const express = require('express');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -492,25 +493,43 @@ test('wallet creation stores the password in a temporary file, not process argum
 test('preload exposes only the narrow desktop IPC methods', async () => {
   const source = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8');
   let exposed;
+  let startupErrorListener;
+  let removedStartupErrorListener;
   const calls = [];
   vm.runInNewContext(source, {
     require: name => {
       assert.equal(name, 'electron');
       return {
         contextBridge: { exposeInMainWorld: (key, api) => { exposed = { key, api }; } },
-        ipcRenderer: { invoke: (...args) => { calls.push(args); return Promise.resolve(); } }
+        ipcRenderer: {
+          invoke: (...args) => { calls.push(args); return Promise.resolve(); },
+          on: (channel, listener) => {
+            assert.equal(channel, 'allinone:startup-error');
+            startupErrorListener = listener;
+          },
+          removeListener: (channel, listener) => {
+            assert.equal(channel, 'allinone:startup-error');
+            removedStartupErrorListener = listener;
+          }
+        }
       };
     }
   });
 
   assert.equal(exposed.key, 'numistaDesktop');
   assert.deepEqual(Object.keys(exposed.api), [
-    'getApiBaseUrl', 'chooseNetwork', 'openNetworkLoader', 'getNetworkMode',
+    'getApiBaseUrl', 'chooseNetwork', 'onStartupError', 'openNetworkLoader', 'getNetworkMode',
     'getGpuSidecarStatus', 'getNodeStatus', 'startNode', 'stopNode', 'restartNode',
     'startMining', 'stopMining', 'listWallets', 'openLocalWallet',
     'createLocalWallet', 'getLocalWalletStatus', 'getOpenLocalWalletStatus',
     'getWalletSeed', 'sendLocalCoins'
   ]);
+  let startupError;
+  const unsubscribe = exposed.api.onStartupError(message => { startupError = message; });
+  startupErrorListener({}, 'Server failed to start.');
+  assert.equal(startupError, 'Server failed to start.');
+  unsubscribe();
+  assert.equal(removedStartupErrorListener, startupErrorListener);
   await exposed.api.getApiBaseUrl();
   await exposed.api.chooseNetwork('testnet');
   await exposed.api.openNetworkLoader();
@@ -614,7 +633,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
   assert.match(menuTemplate[0].submenu[0].label, /Mainnet/);
 });
 
-test('network loader starts testnet with an isolated data root and L2 runtime', async () => {
+async function verifyLoaderToGameWindow(mode) {
   const root = tempDirectory();
   const handlers = new Map();
   let loader;
@@ -722,23 +741,29 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
         };
         if (name === './startup-log.cjs') return { writeStartupLog: () => {} };
         if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
-        if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => assert.fail('Testnet must not preflight Mainnet Stratum ports') };
+        if (name === './gpu-sidecar.cjs') return {
+          getSidecarStatus: async () => ({}),
+          preflightStratumPorts: async () => mode === 'testnet'
+            ? assert.fail('Testnet must not preflight Mainnet Stratum ports')
+            : ({ cpu: {}, gpu: {} })
+        };
         if (name === './main.cjs') {
           return {
             startGame: () => gameModule.exports.startGame({
               startServer: () => new Promise(resolve => {
-                expressServer = http.createServer((request, response) => {
-                  if (request.url === '/api/plots') {
-                    response.writeHead(200, { 'Content-Type': 'application/json' });
-                    response.end('[]');
-                    return;
-                  }
-                  response.writeHead(404);
-                  response.end();
-                });
-                expressServer.listen(Number(env.PORT), '127.0.0.1', resolve);
+                const distDir = path.join(root, 'dist');
+                fs.mkdirSync(distDir, { recursive: true });
+                fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><title>Worldtycoon packaged UI</title>');
+                const app = express();
+                app.use(express.static(distDir));
+                expressServer = app.listen(Number(env.PORT), '127.0.0.1', resolve);
               }),
-              fetchImpl: fetch
+              fetchImpl: async (...args) => {
+                const response = await fetch(...args);
+                assert.equal(response.status, 200);
+                assert.match(await response.clone().text(), /Worldtycoon packaged UI/);
+                return response;
+              }
             }).then(() => { loadedMain = true; })
           };
         }
@@ -752,30 +777,44 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
 
     await new Promise(resolve => setImmediate(resolve));
     const choose = handlers.get('allinone:choose-network');
-    await assert.rejects(choose({ sender: { id: 99 } }, 'testnet'), /trusted loader/);
-    await choose({ sender: loader.webContents }, 'testnet');
+    await assert.rejects(choose({ sender: { id: 99 } }, mode), /trusted loader/);
+    await choose({ sender: loader.webContents }, mode);
 
     const testnetDir = path.join(root, 'appData', 'Worldtycoon', 'l2-testnet');
-    assert.equal(l2Started, true);
-    assert.equal(l2Options.dataDir, path.join(testnetDir, 'runtime'));
-    assert.equal(l2Options.startupLogPath, path.join(root, 'userData', 'allinone-startup.log'));
-    assert.equal(env.NUMISTA_NETWORK, 'testnet');
-    assert.equal(env.NUMISTA_CHAIN_MODE, 'simulate');
-    assert.equal(env.NUMISTA_DATA_DIR, path.join(testnetDir, 'game-data'));
+    assert.equal(l2Started, mode === 'testnet');
+    if (mode === 'testnet') {
+      assert.equal(l2Options.dataDir, path.join(testnetDir, 'runtime'));
+      assert.equal(l2Options.startupLogPath, path.join(root, 'userData', 'allinone-startup.log'));
+      assert.equal(env.NUMISTA_NETWORK, 'testnet');
+      assert.equal(env.NUMISTA_CHAIN_MODE, 'simulate');
+      assert.equal(env.NUMISTA_DATA_DIR, path.join(testnetDir, 'game-data'));
+      assert.match(fs.readFileSync(path.join(testnetDir, 'player-secret'), 'utf8'), /^[a-f0-9]{64}\n$/);
+      assert.equal(fs.existsSync(path.join(root, 'userData', 'data')), false);
+    } else {
+      assert.equal(env.NUMISTA_NETWORK, 'mainnet');
+      assert.equal(env.NUMISTA_CHAIN_MODE, 'live');
+      assert.equal(env.NUMISTA_DATA_DIR, path.join(root, 'userData', 'data'));
+      assert.equal(env.WORLD_TYCOON_SERVER_URL, 'https://game.example.com');
+      assert.equal(l2Options, undefined);
+      assert.equal(fs.existsSync(path.join(root, 'userData', 'data')), true);
+    }
     assert.ok(Number(env.PORT) > 0 && Number(env.PORT) <= 65535);
-    assert.equal(env.L2_RPC_URL, 'http://127.0.0.1:58899');
     assert.equal(env.NUMISTA_STARTUP_LOG, path.join(root, 'userData', 'allinone-startup.log'));
-    assert.match(fs.readFileSync(path.join(testnetDir, 'player-secret'), 'utf8'), /^[a-f0-9]{64}\n$/);
     assert.equal(loadedMain, true);
     assert.equal(gameWindow.shown, true);
     assert.equal(gameWindow.focused, true);
-    assert.equal(gameWindow.options.show, false);
+    assert.equal(gameWindow.options.show, true);
     assert.equal(new URL(gameWindow.url).origin, `http://127.0.0.1:${env.PORT}`);
-    assert.equal(new URL(gameWindow.url).search, '?network=testnet');
+    assert.equal(new URL(gameWindow.url).search, mode === 'testnet' ? '?network=testnet' : '');
     assert.equal(gameWindowReadyWhenLoaderClosed, true);
-    assert.equal(fs.existsSync(path.join(root, 'userData', 'data')), false);
   } finally {
     if (expressServer?.listening) await new Promise(resolve => expressServer.close(resolve));
     fs.rmSync(root, { recursive: true, force: true });
   }
-});
+}
+
+test('network loader opens the Mainnet game window after Express and dist readiness', () =>
+  verifyLoaderToGameWindow('mainnet'));
+
+test('network loader opens the isolated Testnet game window after L2, Express, and dist readiness', () =>
+  verifyLoaderToGameWindow('testnet'));

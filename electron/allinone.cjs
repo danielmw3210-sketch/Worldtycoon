@@ -327,6 +327,12 @@ class WalletRpcController {
   }
 }
 
+if (process.env.NUMISTA_PACKAGED_SMOKE_TEST === '1') {
+  app.disableHardwareAcceleration?.();
+  app.commandLine?.appendSwitch('disable-gpu');
+  app.commandLine?.appendSwitch('no-sandbox');
+}
+
 const SINGLE_INSTANCE_LOCK = app.requestSingleInstanceLock();
 
 if (!SINGLE_INSTANCE_LOCK) {

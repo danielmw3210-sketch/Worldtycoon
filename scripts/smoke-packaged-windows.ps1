@@ -27,34 +27,44 @@ foreach ($runningApp in $installerLaunchedApps) {
   Stop-Process -Id $runningApp.ProcessId -Force
 }
 
+function Read-SmokeLog {
+  if (Test-Path $startupLog) { return Get-Content $startupLog -Raw }
+  $logs = Get-ChildItem -Path $smokeRoot -Filter 'allinone-startup.log' -File -Recurse -ErrorAction SilentlyContinue |
+    ForEach-Object { Get-Content $_.FullName -Raw }
+  if ($logs) { return ($logs -join "`n") }
+  return 'No startup log was written.'
+}
+
+function Read-OptionalFile($path) {
+  if (Test-Path $path) { return Get-Content $path -Raw }
+  return ''
+}
+
 $env:APPDATA = $appDataDirectory
 $env:LOCALAPPDATA = $appDataDirectory
 $env:NUMISTA_STARTUP_LOG = $startupLog
 $env:NUMISTA_PACKAGED_SMOKE_TEST = '1'
-$process = Start-Process -FilePath $application -ArgumentList '--worldtycoon-network=testnet' -PassThru
+$stdoutLog = Join-Path $smokeRoot 'stdout.log'
+$stderrLog = Join-Path $smokeRoot 'stderr.log'
+$process = Start-Process -FilePath $application `
+  -ArgumentList @('--worldtycoon-network=testnet', '--disable-gpu', '--no-sandbox') `
+  -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -PassThru
 if (-not $process.WaitForExit(120000)) {
   $process.Kill($true)
-  throw 'Packaged L2 app did not complete its renderer smoke test within 120 seconds.'
+  $process.WaitForExit(10000) | Out-Null
+  Write-Host "--- Installed files ---"
+  Get-ChildItem -Path $installDirectory -Name | Select-Object -First 50 | Write-Host
+  Write-Host "--- allinone-startup.log ---`n$(Read-SmokeLog)"
+  Write-Host "--- stdout ---`n$(Read-OptionalFile $stdoutLog)"
+  Write-Host "--- stderr ---`n$(Read-OptionalFile $stderrLog)"
+  throw 'Packaged L2 app did not complete its renderer smoke test and shut down cleanly within 120 seconds.'
 }
-$process.Refresh()
+$process.WaitForExit()
+$log = Read-SmokeLog
 if ($process.ExitCode -ne 0) {
-  $details = if (Test-Path $startupLog) {
-    Get-Content $startupLog -Raw
-  } else {
-    $logs = Get-ChildItem -Path $smokeRoot -Filter 'allinone-startup.log' -File -Recurse |
-      ForEach-Object { Get-Content $_.FullName -Raw }
-    if ($logs) { $logs -join "`n" } else { 'No startup log was written.' }
-  }
-  throw "Packaged L2 app exited with code $($process.ExitCode).`n$details"
-}
-
-$log = if (Test-Path $startupLog) {
-  Get-Content $startupLog -Raw
-} else {
-  $logs = Get-ChildItem -Path $smokeRoot -Filter 'allinone-startup.log' -File -Recurse |
-    ForEach-Object { Get-Content $_.FullName -Raw }
-  if ($logs) { $logs -join "`n" } else { '' }
+  throw "Packaged L2 app exited with code $($process.ExitCode).`n$log`n$(Read-OptionalFile $stderrLog)"
 }
 if ($log -notmatch 'Packaged renderer smoke test passed: visible L2 UI rendered\.') {
   throw "Packaged L2 app exited without confirming visible renderer content.`n$log"
 }
+Write-Host 'Packaged L2 renderer smoke test passed and the app shut down cleanly.'

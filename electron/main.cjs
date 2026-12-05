@@ -5,6 +5,12 @@ const net = require('node:net');
 const path = require('node:path');
 const { writeStartupLog } = require('./startup-log.cjs');
 
+if (process.env.NUMISTA_PACKAGED_SMOKE_TEST === '1') {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-gpu');
+  app.commandLine.appendSwitch('no-sandbox');
+}
+
 function reservePort() {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
@@ -83,6 +89,7 @@ async function smokeTestPackagedRenderer(window, startupLogPath) {
       if (state.hasContent && state.testnet && state.visibleL2Control &&
           state.text.includes('Solana L2 Hub')) {
         writeStartupLog(startupLogPath, 'renderer-smoke', 'status', 'Packaged renderer smoke test passed: visible L2 UI rendered.');
+        setImmediate(() => app.quit());
         return true;
       }
     } catch (error) {

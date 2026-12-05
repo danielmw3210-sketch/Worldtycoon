@@ -44,9 +44,9 @@ jobs:
       - name: Verify installer exists
         shell: pwsh
         run: |
-          $installer = Get-ChildItem -Path 'steam-build/allinone' -Filter '*.exe' -File | Select-Object -First 1
-          if (-not $installer) {
-            throw 'The All-in-One packaging step produced no Windows installer.'
+          $installer = 'steam-build/allinone/Worldtycoon-Setup-1.1.0.exe'
+          if (-not (Test-Path $installer -PathType Leaf)) {
+            throw "The All-in-One packaging step did not produce $installer."
           }
 
       - name: Publish prerelease

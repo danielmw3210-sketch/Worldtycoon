@@ -24,6 +24,7 @@ if (!bundledBinaries) {
 module.exports = {
   appId: 'com.worldtycoon.allinone',
   productName: 'Worldtycoon All-in-One',
+  artifactName: 'Worldtycoon-Setup-${version}.${ext}',
   directories: { output: 'steam-build/allinone' },
   asarUnpack: ['server/l2-solana/**/*'],
   files: [

@@ -139,6 +139,9 @@ staged in `resources/bin/win`, the package includes them; otherwise the
 installer is still buildable, but local Mainnet node/wallet controls require
 those binaries. Keep any Mainnet RPC and GPU ports private and never expose
 them publicly.
+The L2 testnet release workflow stages the pinned, SHA-256-verified Windows
+Numista daemon and wallet tools before packaging, so Mainnet node controls are
+available in that installer as well.
 
 ## Experimental Solana-style Layer 2
 

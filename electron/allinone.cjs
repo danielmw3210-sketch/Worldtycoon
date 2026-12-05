@@ -412,6 +412,7 @@ if (!SINGLE_INSTANCE_LOCK) {
 
   async function activateNetwork(mode) {
     if (!['mainnet', 'testnet'].includes(mode)) throw new Error('Choose Mainnet or Testnet.');
+    writeStartupLog(startupLogPath, 'network-loader', 'status', `Preparing ${mode} network.`);
     networkMode = mode;
     process.env.WORLD_TYCOON_DESKTOP = '1';
     process.env.NUMISTA_ALL_IN_ONE = '1';
@@ -471,9 +472,19 @@ if (!SINGLE_INSTANCE_LOCK) {
         resourcesPath: process.resourcesPath,
         startupLogPath
       });
+      writeStartupLog(startupLogPath, 'network-loader', 'status', 'Starting local Solana L2 runtime.');
       await l2Runtime.start();
+      writeStartupLog(startupLogPath, 'network-loader', 'status', 'Local Solana L2 runtime is ready.');
     }
     installNetworkMenu();
+    writeStartupLog(startupLogPath, 'network-loader', 'status', `${mode} network is ready.`);
+  }
+
+  async function openGameWindow() {
+    writeStartupLog(startupLogPath, 'allinone', 'status', 'Starting the game window.');
+    const { startGame } = require('./main.cjs');
+    await startGame();
+    writeStartupLog(startupLogPath, 'allinone', 'status', 'Game window is visible.');
   }
 
   function readOrCreatePlayerSecret(directory) {
@@ -507,6 +518,7 @@ if (!SINGLE_INSTANCE_LOCK) {
     }
     try {
       await activateNetwork(mode);
+      await openGameWindow();
     } catch (error) {
       writeStartupLog(startupLogPath, 'network-loader', 'error', error.stack || error.message);
       throw error;
@@ -571,10 +583,12 @@ if (!SINGLE_INSTANCE_LOCK) {
   app.whenReady().then(async () => {
     writeStartupLog(startupLogPath, 'allinone', 'status', 'Application startup.');
     const requestedMode = process.argv.find(argument => argument.startsWith('--worldtycoon-network='))?.split('=')[1];
-    const mode = requestedMode || await showNetworkLoader('startup');
-    if (!mode) return app.quit();
-    if (requestedMode) await activateNetwork(requestedMode);
-    require('./main.cjs');
+    if (requestedMode) {
+      await activateNetwork(requestedMode);
+      await openGameWindow();
+      return;
+    }
+    await showNetworkLoader('startup');
   }).catch(error => {
     writeStartupLog(startupLogPath, 'allinone', 'error', error.stack || error.message);
     dialog.showErrorBox('Worldtycoon All-in-One could not start', error.message);

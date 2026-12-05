@@ -16,10 +16,10 @@ function reservePort() {
   });
 }
 
-async function waitForApi(origin) {
+async function waitForApi(origin, fetchImpl = fetch) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
-      const response = await fetch(`${origin}/api/plots`, { signal: AbortSignal.timeout(1000) });
+      const response = await fetchImpl(`${origin}/api/plots`, { signal: AbortSignal.timeout(1000) });
       if (response.ok) return;
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 200));
@@ -27,9 +27,10 @@ async function waitForApi(origin) {
   throw new Error('The local game server did not start in time.');
 }
 
-async function startGame() {
+async function startGame({ startServer = () => import('../server/index.js'), fetchImpl = fetch } = {}) {
   const startupLogPath = process.env.NUMISTA_STARTUP_LOG || path.join(app.getPath('userData'), 'allinone-startup.log');
   const dataDir = process.env.NUMISTA_DATA_DIR || path.join(app.getPath('userData'), 'data');
+  writeStartupLog(startupLogPath, 'game-server', 'status', 'Preparing local game data directory.');
   fs.mkdirSync(dataDir, { recursive: true });
 
   process.env.WORLD_TYCOON_DESKTOP = '1';
@@ -40,16 +41,20 @@ async function startGame() {
   process.env.PORT = String(await reservePort());
 
   const origin = `http://127.0.0.1:${process.env.PORT}`;
-  writeStartupLog(startupLogPath, 'game-server', 'status', `Starting Express server at ${origin}.`);
+  writeStartupLog(startupLogPath, 'game-server', 'status', `Starting Express server at ${origin}; waiting for readiness.`);
   try {
-    await import('../server/index.js');
-    await waitForApi(origin);
+    await startServer();
+    await waitForApi(origin, fetchImpl);
     writeStartupLog(startupLogPath, 'game-server', 'status', 'Express server is ready.');
   } catch (error) {
     writeStartupLog(startupLogPath, 'game-server', 'error', error.stack || error.message);
     throw new Error(`Game server failed to start: ${error.message}. See ${startupLogPath} for details.`);
   }
 
+  const gameUrl = process.env.WORLD_TYCOON_NETWORK_MODE === 'testnet'
+    ? `${origin}/?network=testnet`
+    : origin;
+  writeStartupLog(startupLogPath, 'game-window', 'status', `Creating game window for ${gameUrl}.`);
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -58,6 +63,7 @@ async function startGame() {
     title: 'Worldtycoon',
     autoHideMenuBar: true,
     backgroundColor: '#0b0e14',
+    show: false,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -78,20 +84,44 @@ async function startGame() {
     if (url.startsWith('https://')) shell.openExternal(url);
   });
 
-  await window.loadURL(process.env.WORLD_TYCOON_NETWORK_MODE === 'testnet'
-    ? `${origin}/?network=testnet`
-    : origin);
+  try {
+    const readyToShow = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Game window did not become ready to show within 30 seconds.')), 30000);
+      window.once('ready-to-show', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      window.webContents.once('did-fail-load', (_event, code, description, validatedUrl, isMainFrame) => {
+        if (!isMainFrame) return;
+        clearTimeout(timer);
+        reject(new Error(`Game window failed to load ${validatedUrl} (${code}): ${description}`));
+      });
+    });
+    writeStartupLog(startupLogPath, 'game-window', 'status', `Loading ${gameUrl}.`);
+    await Promise.all([window.loadURL(gameUrl), readyToShow]);
+    window.show();
+    window.focus();
+    writeStartupLog(startupLogPath, 'game-window', 'status', 'Game window shown and focused.');
+  } catch (error) {
+    writeStartupLog(startupLogPath, 'game-window', 'error', error.stack || error.message);
+    if (!window.isDestroyed()) window.destroy();
+    throw new Error(`${error.message} See ${startupLogPath} for details.`);
+  }
 }
 
-app.whenReady().then(startGame).catch(error => {
-  writeStartupLog(
-    process.env.NUMISTA_STARTUP_LOG || path.join(app.getPath('userData'), 'allinone-startup.log'),
-    'game-server', 'error', error.stack || error.message
-  );
-  dialog.showErrorBox('Worldtycoon could not start', error.message);
-  app.quit();
-});
+if (process.env.NUMISTA_ALL_IN_ONE !== '1') {
+  app.whenReady().then(startGame).catch(error => {
+    writeStartupLog(
+      process.env.NUMISTA_STARTUP_LOG || path.join(app.getPath('userData'), 'allinone-startup.log'),
+      'game-server', 'error', error.stack || error.message
+    );
+    dialog.showErrorBox('Worldtycoon could not start', error.message);
+    app.quit();
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+
+module.exports = { startGame };

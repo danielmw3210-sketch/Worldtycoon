@@ -246,7 +246,7 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
         if (name === './startup-log.cjs') return { writeStartupLog: () => {} };
         if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
         if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => ({ cpu: {}, gpu: {} }) };
-        if (name === './main.cjs') return {};
+        if (name === './main.cjs') return { startGame: async () => {} };
         throw new Error(`Unexpected require: ${name}`);
       },
       process: { env: { PORT: '49152' }, argv: ['electron', 'app', '--worldtycoon-network=mainnet'], resourcesPath: path.join(root, 'resources') },

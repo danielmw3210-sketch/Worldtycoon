@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -554,7 +555,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
   let nodeStartCalls = 0;
   let mainLoaded = false;
   let menuTemplate;
-  const env = {};
+  const env = { NUMISTA_ALL_IN_ONE: '1' };
   class StubNodeController {
     constructor() {}
     start() { nodeStartCalls += 1; }
@@ -596,7 +597,9 @@ test('All-in-One app opens the hosted game without starting the local node', asy
       if (name === './startup-log.cjs') return { writeStartupLog: () => {} };
       if (name === '../package.json') return { worldtycoonServerUrl: 'https://me.tail6f9a35.ts.net:10000' };
       if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => ({ cpu: {}, gpu: {} }) };
-      if (name === './main.cjs') { mainLoaded = true; return {}; }
+      if (name === './main.cjs') {
+        return { startGame: async () => { mainLoaded = true; } };
+      }
       throw new Error(`Unexpected require: ${name}`);
     },
     process: { env, argv: ['electron', 'app', '--worldtycoon-network=mainnet'], resourcesPath: '/tmp/resources' },
@@ -618,7 +621,9 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
   let loadedMain = false;
   let l2Options;
   let l2Started = false;
-  const env = {};
+  let gameWindow;
+  let gameWindowReadyWhenLoaderClosed = false;
+  const env = { NUMISTA_ALL_IN_ONE: '1' };
   class StubBrowserWindow {
     constructor() {
       this.webContents = { id: 21 };
@@ -627,7 +632,10 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
     }
     on(name, callback) { this.listeners[name] = callback; }
     loadFile() { return Promise.resolve(); }
-    close() { this.listeners.closed?.(); }
+    close() {
+      gameWindowReadyWhenLoaderClosed = Boolean(gameWindow?.shown && gameWindow?.focused);
+      this.listeners.closed?.();
+    }
     isDestroyed() { return false; }
     focus() {}
   }
@@ -645,6 +653,52 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
     dialog: { showErrorBox: message => assert.fail(message) },
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }
   };
+  const gameWindowElectron = {
+    app: {
+      getPath: name => path.join(root, name),
+      on: () => {}
+    },
+    BrowserWindow: class extends EventEmitter {
+      constructor(options) {
+        super();
+        this.options = options;
+        this.webContents = new EventEmitter();
+        this.webContents.setWindowOpenHandler = () => {};
+        gameWindow = this;
+      }
+      async loadURL(url) {
+        this.url = url;
+        process.nextTick(() => this.emit('ready-to-show'));
+      }
+      show() { this.shown = true; }
+      focus() { this.focused = true; }
+      isDestroyed() { return false; }
+      destroy() { this.destroyed = true; }
+    },
+    shell: { openExternal: () => Promise.resolve() },
+    dialog: { showErrorBox: message => assert.fail(message) }
+  };
+  const gameModule = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), {
+    require: name => {
+      if (name === 'electron') return gameWindowElectron;
+      if (name === 'node:crypto') return require('node:crypto');
+      if (name === 'node:fs') return fs;
+      if (name === 'node:net') return require('node:net');
+      if (name === 'node:path') return path;
+      if (name === './startup-log.cjs') return require('./startup-log.cjs');
+      throw new Error(`Unexpected main process require: ${name}`);
+    },
+    process: { env, platform: 'linux' },
+    module: gameModule,
+    __dirname,
+    AbortSignal,
+    fetch,
+    setTimeout,
+    clearTimeout,
+    console
+  });
+  let expressServer;
   try {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'allinone.cjs'), 'utf8'), {
       require: name => {
@@ -669,7 +723,25 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
         if (name === './startup-log.cjs') return { writeStartupLog: () => {} };
         if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
         if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => assert.fail('Testnet must not preflight Mainnet Stratum ports') };
-        if (name === './main.cjs') { loadedMain = true; return {}; }
+        if (name === './main.cjs') {
+          return {
+            startGame: () => gameModule.exports.startGame({
+              startServer: () => new Promise(resolve => {
+                expressServer = http.createServer((request, response) => {
+                  if (request.url === '/api/plots') {
+                    response.writeHead(200, { 'Content-Type': 'application/json' });
+                    response.end('[]');
+                    return;
+                  }
+                  response.writeHead(404);
+                  response.end();
+                });
+                expressServer.listen(Number(env.PORT), '127.0.0.1', resolve);
+              }),
+              fetchImpl: fetch
+            }).then(() => { loadedMain = true; })
+          };
+        }
         throw new Error(`Unexpected require: ${name}`);
       },
       process: { env, argv: ['electron', 'app'], resourcesPath: path.join(root, 'resources') },
@@ -695,8 +767,15 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
     assert.equal(env.NUMISTA_STARTUP_LOG, path.join(root, 'userData', 'allinone-startup.log'));
     assert.match(fs.readFileSync(path.join(testnetDir, 'player-secret'), 'utf8'), /^[a-f0-9]{64}\n$/);
     assert.equal(loadedMain, true);
+    assert.equal(gameWindow.shown, true);
+    assert.equal(gameWindow.focused, true);
+    assert.equal(gameWindow.options.show, false);
+    assert.equal(new URL(gameWindow.url).origin, `http://127.0.0.1:${env.PORT}`);
+    assert.equal(new URL(gameWindow.url).search, '?network=testnet');
+    assert.equal(gameWindowReadyWhenLoaderClosed, true);
     assert.equal(fs.existsSync(path.join(root, 'userData', 'data')), false);
   } finally {
+    if (expressServer?.listening) await new Promise(resolve => expressServer.close(resolve));
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

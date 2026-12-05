@@ -339,7 +339,8 @@ if (!SINGLE_INSTANCE_LOCK) {
   let loaderWindow = null;
   let loaderResolve = null;
   let selectionPurpose = 'startup';
-  const startupLogPath = path.join(app.getPath('userData'), 'allinone-startup.log');
+  const startupLogPath = process.env.NUMISTA_STARTUP_LOG ||
+    path.join(app.getPath('userData'), 'allinone-startup.log');
 
   function assertTrustedFrame(event) {
     if (event.senderFrame !== event.sender.mainFrame) {

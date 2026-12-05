@@ -21,6 +21,12 @@ if (-not (Test-Path $application -PathType Leaf)) {
   throw "Installed application was not found at $application."
 }
 
+$installerLaunchedApps = Get-CimInstance Win32_Process -Filter "Name='Worldtycoon All-in-One.exe'" |
+  Where-Object { $_.ExecutablePath -eq $application }
+foreach ($runningApp in $installerLaunchedApps) {
+  Stop-Process -Id $runningApp.ProcessId -Force
+}
+
 $env:APPDATA = $appDataDirectory
 $env:LOCALAPPDATA = $appDataDirectory
 $env:NUMISTA_STARTUP_LOG = $startupLog
@@ -32,11 +38,23 @@ if (-not $process.WaitForExit(120000)) {
 }
 $process.Refresh()
 if ($process.ExitCode -ne 0) {
-  $details = if (Test-Path $startupLog) { Get-Content $startupLog -Raw } else { 'No startup log was written.' }
+  $details = if (Test-Path $startupLog) {
+    Get-Content $startupLog -Raw
+  } else {
+    $logs = Get-ChildItem -Path $smokeRoot -Filter 'allinone-startup.log' -File -Recurse |
+      ForEach-Object { Get-Content $_.FullName -Raw }
+    if ($logs) { $logs -join "`n" } else { 'No startup log was written.' }
+  }
   throw "Packaged L2 app exited with code $($process.ExitCode).`n$details"
 }
 
-$log = if (Test-Path $startupLog) { Get-Content $startupLog -Raw } else { '' }
+$log = if (Test-Path $startupLog) {
+  Get-Content $startupLog -Raw
+} else {
+  $logs = Get-ChildItem -Path $smokeRoot -Filter 'allinone-startup.log' -File -Recurse |
+    ForEach-Object { Get-Content $_.FullName -Raw }
+  if ($logs) { $logs -join "`n" } else { '' }
+}
 if ($log -notmatch 'Packaged renderer smoke test passed: visible L2 UI rendered\.') {
   throw "Packaged L2 app exited without confirming visible renderer content.`n$log"
 }

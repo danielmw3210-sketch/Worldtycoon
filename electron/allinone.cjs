@@ -2,6 +2,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 const { LocalNodeController, assertAddress, assertWalletInput } = require('./allinone-node.cjs');
 const { L2RuntimeController } = require('./l2-runtime.cjs');
@@ -12,6 +13,17 @@ const WALLET_RPC_URL = 'http://127.0.0.1:48084/json_rpc';
 const ATOMIC_UNITS_PER_NUM = 1e12;
 const WALLET_NAME_RE = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,48}$/;
 const TRANSFER_ADDRESS_RE = /^[sSuU][1-9A-HJ-NP-Za-km-z]{94,105}$/;
+
+function reservePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(error => error ? reject(error) : resolve(port));
+    });
+  });
+}
 
 function assertTransferAddress(address) {
   if (typeof address !== 'string' || !TRANSFER_ADDRESS_RE.test(address)) {

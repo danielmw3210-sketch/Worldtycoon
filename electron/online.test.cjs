@@ -229,6 +229,7 @@ test('All-in-One wallet IPC uses wallet RPC, converts atomic balances, and stops
         if (name === 'node:child_process') return { spawn: (...args) => { calls.push({ spawn: args }); return child; } };
         if (name === 'node:crypto') return require('node:crypto');
         if (name === 'node:fs') return fs;
+        if (name === 'node:net') return require('node:net');
         if (name === 'node:path') return path;
         if (name === './allinone-node.cjs') return {
           LocalNodeController: class {

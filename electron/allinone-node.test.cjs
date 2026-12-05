@@ -552,6 +552,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
   let nodeStartCalls = 0;
   let mainLoaded = false;
   let menuTemplate;
+  const env = {};
   class StubNodeController {
     constructor() {}
     start() { nodeStartCalls += 1; }
@@ -582,6 +583,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
       if (name === 'node:child_process') return { spawn: () => assert.fail('Unexpected process spawn') };
       if (name === 'node:crypto') return require('node:crypto');
       if (name === 'node:fs') return fs;
+      if (name === 'node:net') return require('node:net');
       if (name === 'node:path') return path;
       if (name === './allinone-node.cjs') return {
         LocalNodeController: StubNodeController,
@@ -594,7 +596,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
       if (name === './main.cjs') { mainLoaded = true; return {}; }
       throw new Error(`Unexpected require: ${name}`);
     },
-    process: { env: { PORT: '3000' }, argv: ['electron', 'app', '--worldtycoon-network=mainnet'], resourcesPath: '/tmp/resources' },
+    process: { env, argv: ['electron', 'app', '--worldtycoon-network=mainnet'], resourcesPath: '/tmp/resources' },
     __dirname,
     URL,
     console
@@ -602,6 +604,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(nodeStartCalls, 0);
   assert.equal(mainLoaded, true);
+  assert.ok(Number(env.PORT) > 0 && Number(env.PORT) <= 65535);
   assert.match(menuTemplate[0].submenu[0].label, /Mainnet/);
 });
 
@@ -612,7 +615,7 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
   let loadedMain = false;
   let l2Options;
   let l2Started = false;
-  const env = { PORT: '49300' };
+  const env = {};
   class StubBrowserWindow {
     constructor() {
       this.webContents = { id: 21 };
@@ -646,6 +649,7 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
         if (name === 'node:child_process') return { spawn: () => assert.fail('Unexpected process spawn') };
         if (name === 'node:crypto') return require('node:crypto');
         if (name === 'node:fs') return fs;
+        if (name === 'node:net') return require('node:net');
         if (name === 'node:path') return path;
         if (name === './allinone-node.cjs') return {
           LocalNodeController: class {},
@@ -681,6 +685,7 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
     assert.equal(env.NUMISTA_NETWORK, 'testnet');
     assert.equal(env.NUMISTA_CHAIN_MODE, 'simulate');
     assert.equal(env.NUMISTA_DATA_DIR, path.join(testnetDir, 'game-data'));
+    assert.ok(Number(env.PORT) > 0 && Number(env.PORT) <= 65535);
     assert.equal(env.L2_RPC_URL, 'http://127.0.0.1:58899');
     assert.match(fs.readFileSync(path.join(testnetDir, 'player-secret'), 'utf8'), /^[a-f0-9]{64}\n$/);
     assert.equal(loadedMain, true);

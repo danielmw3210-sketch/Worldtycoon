@@ -55,6 +55,8 @@ test('All-in-One package includes wallet routes and their shared source dependen
   assert.ok(config.files.includes('server/**/*'));
   assert.ok(config.files.includes('src/utils/numistaAddress.js'));
   assert.ok(config.files.includes('src/components/sprites.js'));
+  assert.ok(config.files.includes('server/l2-solana/**/*'));
+  assert.ok(config.asarUnpack.includes('server/l2-solana/**/*'));
 });
 
 test('mining inputs reject invalid addresses and thread counts', () => {
@@ -591,6 +593,7 @@ test('All-in-One app opens the hosted game without starting the local node', asy
         assertWalletInput: () => {}
       };
       if (name === './l2-runtime.cjs') return { L2RuntimeController: class {} };
+      if (name === './startup-log.cjs') return { writeStartupLog: () => {} };
       if (name === '../package.json') return { worldtycoonServerUrl: 'https://me.tail6f9a35.ts.net:10000' };
       if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => ({ cpu: {}, gpu: {} }) };
       if (name === './main.cjs') { mainLoaded = true; return {}; }
@@ -663,6 +666,7 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
             async stop() { return { stopped: true }; }
           }
         };
+        if (name === './startup-log.cjs') return { writeStartupLog: () => {} };
         if (name === '../package.json') return { worldtycoonServerUrl: 'https://game.example.com' };
         if (name === './gpu-sidecar.cjs') return { getSidecarStatus: async () => ({}), preflightStratumPorts: async () => assert.fail('Testnet must not preflight Mainnet Stratum ports') };
         if (name === './main.cjs') { loadedMain = true; return {}; }
@@ -682,11 +686,13 @@ test('network loader starts testnet with an isolated data root and L2 runtime', 
     const testnetDir = path.join(root, 'appData', 'Worldtycoon', 'l2-testnet');
     assert.equal(l2Started, true);
     assert.equal(l2Options.dataDir, path.join(testnetDir, 'runtime'));
+    assert.equal(l2Options.startupLogPath, path.join(root, 'userData', 'allinone-startup.log'));
     assert.equal(env.NUMISTA_NETWORK, 'testnet');
     assert.equal(env.NUMISTA_CHAIN_MODE, 'simulate');
     assert.equal(env.NUMISTA_DATA_DIR, path.join(testnetDir, 'game-data'));
     assert.ok(Number(env.PORT) > 0 && Number(env.PORT) <= 65535);
     assert.equal(env.L2_RPC_URL, 'http://127.0.0.1:58899');
+    assert.equal(env.NUMISTA_STARTUP_LOG, path.join(root, 'userData', 'allinone-startup.log'));
     assert.match(fs.readFileSync(path.join(testnetDir, 'player-secret'), 'utf8'), /^[a-f0-9]{64}\n$/);
     assert.equal(loadedMain, true);
     assert.equal(fs.existsSync(path.join(root, 'userData', 'data')), false);

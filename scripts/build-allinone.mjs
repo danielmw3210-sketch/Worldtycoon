@@ -4,6 +4,10 @@ import path from 'node:path';
 import fs from 'node:fs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+for (const runtimeFile of ['server.js', 'package.json']) {
+  const filePath = path.join(projectRoot, 'server', 'l2-solana', runtimeFile);
+  if (!fs.existsSync(filePath)) throw new Error(`The bundled L2 runtime is incomplete: ${filePath}`);
+}
 const viteCli = path.join(projectRoot, 'node_modules', 'vite', 'bin', 'vite.js');
 if (!fs.existsSync(viteCli)) throw new Error('Vite is not installed; run npm ci before building the All-in-One app.');
 

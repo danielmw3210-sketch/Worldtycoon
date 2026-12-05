@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
+const { writeStartupLog } = require('./startup-log.cjs');
 
 function reservePort() {
   return new Promise((resolve, reject) => {
@@ -27,6 +28,7 @@ async function waitForApi(origin) {
 }
 
 async function startGame() {
+  const startupLogPath = process.env.NUMISTA_STARTUP_LOG || path.join(app.getPath('userData'), 'allinone-startup.log');
   const dataDir = process.env.NUMISTA_DATA_DIR || path.join(app.getPath('userData'), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
 
@@ -38,8 +40,15 @@ async function startGame() {
   process.env.PORT = String(await reservePort());
 
   const origin = `http://127.0.0.1:${process.env.PORT}`;
-  await import('../server/index.js');
-  await waitForApi(origin);
+  writeStartupLog(startupLogPath, 'game-server', 'status', `Starting Express server at ${origin}.`);
+  try {
+    await import('../server/index.js');
+    await waitForApi(origin);
+    writeStartupLog(startupLogPath, 'game-server', 'status', 'Express server is ready.');
+  } catch (error) {
+    writeStartupLog(startupLogPath, 'game-server', 'error', error.stack || error.message);
+    throw new Error(`Game server failed to start: ${error.message}. See ${startupLogPath} for details.`);
+  }
 
   const window = new BrowserWindow({
     width: 1440,
@@ -75,6 +84,10 @@ async function startGame() {
 }
 
 app.whenReady().then(startGame).catch(error => {
+  writeStartupLog(
+    process.env.NUMISTA_STARTUP_LOG || path.join(app.getPath('userData'), 'allinone-startup.log'),
+    'game-server', 'error', error.stack || error.message
+  );
   dialog.showErrorBox('Worldtycoon could not start', error.message);
   app.quit();
 });

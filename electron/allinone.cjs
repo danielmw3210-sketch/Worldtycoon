@@ -6,6 +6,7 @@ const net = require('node:net');
 const path = require('node:path');
 const { LocalNodeController, assertAddress, assertWalletInput } = require('./allinone-node.cjs');
 const { L2RuntimeController } = require('./l2-runtime.cjs');
+const { writeStartupLog } = require('./startup-log.cjs');
 const { worldtycoonServerUrl } = require('../package.json');
 const { getSidecarStatus, preflightStratumPorts } = require('./gpu-sidecar.cjs');
 
@@ -338,6 +339,7 @@ if (!SINGLE_INSTANCE_LOCK) {
   let loaderWindow = null;
   let loaderResolve = null;
   let selectionPurpose = 'startup';
+  const startupLogPath = path.join(app.getPath('userData'), 'allinone-startup.log');
 
   function assertTrustedFrame(event) {
     if (event.senderFrame !== event.sender.mainFrame) {
@@ -415,6 +417,7 @@ if (!SINGLE_INSTANCE_LOCK) {
     process.env.NUMISTA_ALL_IN_ONE = '1';
     process.env.WORLD_TYCOON_NETWORK_MODE = mode;
     process.env.NUMISTA_SESSION_SECRET ||= crypto.randomBytes(32).toString('hex');
+    process.env.NUMISTA_STARTUP_LOG = startupLogPath;
     process.env.PORT = process.env.PORT || String(await reservePort());
 
     if (mode === 'mainnet') {
@@ -465,7 +468,8 @@ if (!SINGLE_INSTANCE_LOCK) {
       l2Runtime = new L2RuntimeController({
         dataDir: runtimeData,
         isPackaged: app.isPackaged,
-        resourcesPath: process.resourcesPath
+        resourcesPath: process.resourcesPath,
+        startupLogPath
       });
       await l2Runtime.start();
     }
@@ -501,7 +505,12 @@ if (!SINGLE_INSTANCE_LOCK) {
       app.quit();
       return { changed: true };
     }
-    await activateNetwork(mode);
+    try {
+      await activateNetwork(mode);
+    } catch (error) {
+      writeStartupLog(startupLogPath, 'network-loader', 'error', error.stack || error.message);
+      throw error;
+    }
     const resolve = loaderResolve;
     loaderResolve = null;
     loaderWindow.close();
@@ -560,12 +569,14 @@ if (!SINGLE_INSTANCE_LOCK) {
   });
 
   app.whenReady().then(async () => {
+    writeStartupLog(startupLogPath, 'allinone', 'status', 'Application startup.');
     const requestedMode = process.argv.find(argument => argument.startsWith('--worldtycoon-network='))?.split('=')[1];
     const mode = requestedMode || await showNetworkLoader('startup');
     if (!mode) return app.quit();
     if (requestedMode) await activateNetwork(requestedMode);
     require('./main.cjs');
   }).catch(error => {
+    writeStartupLog(startupLogPath, 'allinone', 'error', error.stack || error.message);
     dialog.showErrorBox('Worldtycoon All-in-One could not start', error.message);
     app.quit();
   });

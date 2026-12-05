@@ -60,6 +60,42 @@ async function waitForHostedService(origin, fetchImpl = fetch) {
   throw new Error(`The hosted game service did not become available${lastError ? `: ${lastError.message}` : '.'}`);
 }
 
+async function smokeTestPackagedRenderer(window, startupLogPath) {
+  const deadline = Date.now() + 45000;
+  let lastState = 'The renderer did not expose a document.';
+  while (Date.now() < deadline && !window.isDestroyed()) {
+    try {
+      const state = await window.webContents.executeJavaScript(`(() => {
+        const root = document.querySelector('#root');
+        const button = [...(root?.querySelectorAll('button') || [])]
+          .find(item => item.textContent.includes('L2 Fast Solana Mode'));
+        const rect = button?.getBoundingClientRect();
+        const style = button && getComputedStyle(button);
+        return {
+          text: root?.innerText || '',
+          hasContent: Boolean(root?.children.length && root.innerText.trim()),
+          testnet: document.documentElement.dataset.desktopNetworkMode === 'testnet',
+          visibleL2Control: Boolean(button && rect.width > 0 && rect.height > 0 &&
+            style.visibility !== 'hidden' && style.display !== 'none')
+        };
+      })()`);
+      lastState = JSON.stringify(state);
+      if (state.hasContent && state.testnet && state.visibleL2Control &&
+          state.text.includes('Solana L2 Hub')) {
+        writeStartupLog(startupLogPath, 'renderer-smoke', 'status', 'Packaged renderer smoke test passed: visible L2 UI rendered.');
+        return true;
+      }
+    } catch (error) {
+      lastState = error.message;
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  writeStartupLog(startupLogPath, 'renderer-smoke', 'error', `Packaged renderer smoke test failed: ${lastState}`);
+  process.exitCode = 1;
+  app.quit();
+  return false;
+}
+
 async function startGame({
   startServer = () => import('../server/index.js'),
   fetchImpl = fetch,
@@ -162,6 +198,9 @@ async function startGame({
     window.show();
     window.focus();
     writeStartupLog(startupLogPath, 'game-window', 'status', 'Game window shown and focused.');
+    if (process.env.NUMISTA_PACKAGED_SMOKE_TEST === '1') {
+      await smokeTestPackagedRenderer(window, startupLogPath);
+    }
   } catch (error) {
     writeStartupLog(startupLogPath, 'game-window', 'error', error.stack || error.message);
     if (!window.isDestroyed()) window.destroy();

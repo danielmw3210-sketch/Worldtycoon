@@ -36,13 +36,10 @@ jobs:
       - name: Run L2 runtime tests
         run: npm run l2:test
 
-      - name: Build feature-enabled renderer
-        run: npm run build
+      - name: Package All-in-One Windows installer
+        run: npm run desktop:build:allinone:win
         env:
           VITE_ENABLE_L2_EXPERIMENT: 'true'
-
-      - name: Package All-in-One Windows installer
-        run: node scripts/build-allinone.mjs
 
       - name: Verify installer exists
         shell: pwsh

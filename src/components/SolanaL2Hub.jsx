@@ -10,7 +10,7 @@ export default function SolanaL2Hub({ onClose }) {
   useEffect(() => {
     if (!l2ExperimentEnabled || !rootRef.current) return undefined;
     let dispose;
-    import('../../server/l2-solana/ui/l2-experiment.js').then(({ mountL2Experiment }) => {
+    import('../lib/l2-experiment.js').then(({ mountL2Experiment }) => {
       if (rootRef.current) {
         dispose = mountL2Experiment(
           rootRef.current,

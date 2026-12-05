@@ -385,9 +385,13 @@ if (!SINGLE_INSTANCE_LOCK) {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        devTools: true,
         preload: path.join(__dirname, 'preload.cjs')
       }
     });
+    if (process.env.NUMISTA_DEBUG === '1') {
+      loaderWindow.webContents.openDevTools();
+    }
     loaderWindow.on('closed', () => {
       writeStartupLog(startupLogPath, 'network-loader', 'status', 'Network loader window closed.');
       loaderWindow = null;

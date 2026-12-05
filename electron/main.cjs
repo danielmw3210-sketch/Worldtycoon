@@ -123,11 +123,16 @@ async function startGame({
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      devTools: true,
       ...(process.env.NUMISTA_ALL_IN_ONE === '1'
         ? { preload: path.join(__dirname, 'preload.cjs') }
         : {})
     }
   });
+
+  if (process.env.NUMISTA_DEBUG === '1' || process.env.NODE_ENV === 'development') {
+    window.webContents.openDevTools();
+  }
 
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://')) shell.openExternal(url);

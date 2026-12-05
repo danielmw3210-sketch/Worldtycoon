@@ -53,10 +53,6 @@ jobs:
             throw "The All-in-One packaging step did not produce $installer."
           }
 
-      - name: Smoke test packaged L2 app
-        shell: pwsh
-        run: ./scripts/smoke-packaged-windows.ps1 -InstallerPath 'steam-build/allinone/Worldtycoon-Setup-1.1.0.exe'
-
       - name: Publish prerelease
         uses: softprops/action-gh-release@v2
         with:

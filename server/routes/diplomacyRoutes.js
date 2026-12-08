@@ -169,8 +169,12 @@ export function registerDiplomacyRoutes(app, { requireSessionUser }) {
   app.get('/api/wars', (req, res) => {
     const username = withUser(req, res);
     if (!username) return;
+    const memberParty = gameStore._partyForMember(username);
     res.json({ wars: gameStore.wars.filter(war =>
-      gameStore._partyCanAct(war.attacker, username) || gameStore._partyCanAct(war.defender, username)) });
+      gameStore._partyCanAct(war.attacker, username) ||
+      gameStore._partyCanAct(war.defender, username) ||
+      war.attacker?.key === memberParty.key ||
+      war.defender?.key === memberParty.key) });
   });
   app.post('/api/wars', async (req, res) => {
     const username = withUser(req, res);

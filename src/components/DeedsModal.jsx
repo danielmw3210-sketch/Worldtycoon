@@ -49,7 +49,12 @@ export default function DeedsModal() {
             <div className="flex items-start justify-between gap-3"><div className="flex items-center gap-3 min-w-0"><GameSprite sprite={buildingSprite(plot.building)} /><div><div className="text-[10px] uppercase tracking-wide text-slate-500">{plot.label || plot.id} · {plot.region}</div><h3 className="mt-1 text-base font-bold text-white">{plot.isCastle ? `Castle · ${plot.name}` : plot.name}</h3><div className="text-xs text-slate-400">{plot.building?.name || 'Peasant Lodge'} · Level {plot.building?.level || 1}</div></div></div><span className="px-2 py-1 rounded-lg bg-slate-800 text-[10px] uppercase text-emerald-300">{plot.nftState?.stage || 'deed'}</span></div>
             <div className="flex flex-wrap gap-1.5">{Object.entries(plot.stockpile || {}).map(([resource, amount]) => <span key={resource} className="pr-2 pl-1 py-0.5 rounded-md bg-slate-950 text-[10px] text-slate-300 capitalize inline-flex items-center gap-1"><GameSprite sprite={resourceIcon(resource)} className="game-art--tiny" />{resource} · {Number(amount).toFixed(3)}</span>)}</div>
             <div className="flex items-center justify-between text-xs"><span className="text-slate-400">Income / hour</span><span className="font-mono text-emerald-300">{Number(plot.building?.incomePerHour || 0).toFixed(4)} NUM</span></div>
-            <button onClick={() => { setSelectedPlot(plot); setActiveModal('plot_details'); }} className="w-full inline-flex justify-center items-center gap-2 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white"><Pickaxe className="w-3.5 h-3.5 text-orange-300" />Open Settlement</button>
+            <div className="flex gap-2">
+              <button onClick={() => { setSelectedPlot(plot); setActiveModal('plot_details'); }} className="flex-1 inline-flex justify-center items-center gap-2 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white"><Pickaxe className="w-3.5 h-3.5 text-orange-300" />Open Settlement</button>
+              {plot.building?.type === 'peasant_lodge' && (
+                <button onClick={() => { setSelectedPlot(plot); setActiveModal('resources'); }} className="inline-flex justify-center items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-900/70 hover:bg-emerald-800 border border-emerald-700/60 text-xs font-semibold text-emerald-100"><Coins className="w-3.5 h-3.5" />Resources &amp; Mint</button>
+              )}
+            </div>
           </article>)}
         </div>}
       </div>

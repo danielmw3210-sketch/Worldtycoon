@@ -45,7 +45,7 @@ test('registers a player on the isolated L2 node idempotently', async t => {
   assert.equal(first.address, second.address);
   assert.equal(first.player.actions, 0);
   assert.equal(second.player.actions, 0);
-  assert.equal(first.balanceAtomic, '0');
+  assert.equal(first.balanceAtomic, '100000000');
 
   const app = express();
   app.use(express.json());

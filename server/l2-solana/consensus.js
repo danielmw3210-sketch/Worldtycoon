@@ -24,6 +24,7 @@ export class HybridConsensus extends EventEmitter {
     this.cp = this.store.misc('consensus') ?? { queue: [], lastCheckpointHash: runtime.chain.genesisHash, lastAnchored: null };
     this.shareSeen = new Set();
     this.timer = null;
+    this._ticking = false;
   }
   #save() { this.store.setMisc('consensus', this.cp); }
 
@@ -46,14 +47,20 @@ export class HybridConsensus extends EventEmitter {
 
   /** Produce the next slot and run epoch-boundary logic. */
   async tick() {
-    const slot = this.rt.slot + 1;
-    const leader = this.leaderFor(slot);
-    const block = this.rt.produceBlock(leader);
-    if (leader) this.rt.store.put(`epstat/leader/${leader}`, (this.rt.store.get(`epstat/leader/${leader}`) ?? 0) + 1);
-    if ((block.slot + 1) % this.cfg.slotsPerEpoch === 0) this.#queueCheckpoint(block);
-    await this.#progress();
-    this.emit('slot', block);
-    return block;
+    if (this._ticking) return null;
+    this._ticking = true;
+    try {
+      const slot = this.rt.slot + 1;
+      const leader = this.leaderFor(slot);
+      const block = this.rt.produceBlock(leader);
+      if (leader) this.rt.store.put(`epstat/leader/${leader}`, (this.rt.store.get(`epstat/leader/${leader}`) ?? 0) + 1);
+      if ((block.slot + 1) % this.cfg.slotsPerEpoch === 0) this.#queueCheckpoint(block);
+      await this.#progress();
+      this.emit('slot', block);
+      return block;
+    } finally {
+      this._ticking = false;
+    }
   }
   start() {
     if (this.timer) return;
@@ -199,13 +206,19 @@ export class HybridConsensus extends EventEmitter {
     // PoW: pro-rata by valid shares; the sealer also gets a fixed bonus.
     const totalShares = Object.values(c.shares).reduce((s, n) => s + n, 0);
     let paidPow = 0n;
-    for (const [prover, n] of Object.entries(c.shares)) {
-      const part = (powPool * BigInt(n)) / BigInt(totalShares);
-      pay(prover, part, `pow-shares:${c.epoch}`, c.rewards.pow);
-      paidPow += part;
+    if (totalShares > 0) {
+      for (const [prover, n] of Object.entries(c.shares)) {
+        const part = (powPool * BigInt(n)) / BigInt(totalShares);
+        pay(prover, part, `pow-shares:${c.epoch}`, c.rewards.pow);
+        paidPow += part;
+      }
     }
-    pay(c.sealedBy, powPool - paidPow, `pow-dust:${c.epoch}`, c.rewards.pow);
-    rt.reward(c.sealedBy, this.cfg.sealBonus, `pow-seal-bonus:${c.epoch}`);
+    if (c.sealedBy) {
+      pay(c.sealedBy, powPool - paidPow, `pow-dust:${c.epoch}`, c.rewards.pow);
+      rt.reward(c.sealedBy, this.cfg.sealBonus, `pow-seal-bonus:${c.epoch}`);
+    } else {
+      pay(treasury, powPool - paidPow, `pow-dust:${c.epoch}`, c.rewards.pow);
+    }
     c.rewards.feeBacked = feeBacked.toString();
     rt.store.list('epstat/').forEach(([k]) => rt.store.del(k));
   }

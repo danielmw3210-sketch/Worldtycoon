@@ -64,8 +64,10 @@ export function mountL2Experiment(root, env = {}, { base = '', token = '', onLay
       ]);
       const account = await request('/api/l2/account');
       const tokenBalances = account.tokens.map(item => `${formatAtomicAmount(item.amount)} ${item.mint}`).join(' · ');
+      const slotRewardRate = formatAtomicAmount(status.playerSlotRewardAtomic || '100000000');
+      const slotEarned = formatAtomicAmount(account.slotRewards || '0');
       return `<h3>Slot ${status.slot} · epoch ${status.epoch} · ${status.slotMs}ms slots · root ${short(status.stateRoot)}</h3>
-        <p>Address: <code>${esc(account.address)}</code><br>Balance: ${formatAtomicAmount(account.balanceAtomic)} L2-NUM${tokenBalances ? ` · ${esc(tokenBalances)}` : ''}</p>
+        <p>Address: <code>${esc(account.address)}</code><br>Balance: ${formatAtomicAmount(account.balanceAtomic)} L2-NUM (+${slotRewardRate} L2-NUM/slot · ${slotEarned} L2-NUM earned from slots)${tokenBalances ? ` · ${esc(tokenBalances)}` : ''}</p>
         ${status.faucetEnabled ? '<button data-faucet>Request 10 dev L2-NUM</button><p>Development-only unbacked funds cannot be withdrawn through the L1 bridge.</p>' : ''}
         <table><tr><th>slot</th><th>leader</th><th>txs</th><th>root</th></tr>
         ${blocks.map(block => `<tr><td>${block.slot}</td><td>${esc(short(block.leader) || 'admin')}</td><td>${block.txCount}</td><td>${esc(short(block.stateRoot))}</td></tr>`).join('')}</table>
@@ -95,7 +97,7 @@ export function mountL2Experiment(root, env = {}, { base = '', token = '', onLay
     async provers() {
       const provers = await request('/api/l2/provers');
       return `<p>Connect a GPU prover to <code>stratum+tcp://&lt;host&gt;:3335</code> with worker <code>numL2_address.worker</code>.</p>
-        <table><tr><th>prover</th><th>shares</th></tr>${provers.map(item => `<tr><td>${esc(short(item.address))}</td><td>${item.shares}</td></tr>`).join('')}</table>`;
+        <table><tr><th>prover</th><th>shares</th><th>sealed</th><th>workers</th></tr>${provers.map(item => `<tr><td>${esc(short(item.address))}</td><td>${item.accepted ?? item.shares ?? 0}</td><td>${item.sealed ?? 0}</td><td>${esc((item.workers || []).join(', '))}</td></tr>`).join('')}</table>`;
     },
     async nft() {
       const [collections, account] = await Promise.all([request('/api/l2/collections'), request('/api/l2/account')]);

@@ -128,6 +128,7 @@ export class L2Client {
       address,
       player: player.player || player,
       balanceAtomic: String(balance?.result?.value ?? '0'),
+      slotRewards: String(account.slotRewards ?? '0'),
       tokens: account.tokens || []
     };
   }

@@ -175,6 +175,7 @@ export class L2Server {
       case 'status': return send({
         slot: rt.slot, epoch: rt.epoch, slotMs: this.cfg.slotMs, slotsPerEpoch: this.cfg.slotsPerEpoch, stateRoot: rt.stateRoot(),
         admin: rt.chain.treasury, adminBlockReward: this.cfg.adminBlockReward.toString(),
+        playerSlotRewardAtomic: this.cfg.playerSlotReward.toString(),
         tipHash: rt.chain.tipHash, validators: this.consensus.eligibleValidators().length, mempool: rt.mempool.size,
         rewardSplitBps: this.cfg.rewardSplitBps, lastAnchoredEpoch: this.consensus.lastAnchoredEpoch(),
         faucetEnabled: this.cfg.faucet,

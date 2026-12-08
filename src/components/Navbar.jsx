@@ -283,6 +283,11 @@ export default function Navbar() {
                     {gameLayer === 'l2' ? 'L2-NUM' : 'NUM'}
                   </span>
                 </div>
+                {gameLayer === 'l2' && (
+                  <div className="text-[9px] font-mono text-emerald-300">
+                    +{formatAtomicAmount(l2Status?.playerSlotRewardAtomic || '100000000')} L2-NUM/slot
+                  </div>
+                )}
                 {gameLayer === 'l2' && l2Account?.tokens?.length > 0 && (
                   <div className="text-[9px] text-slate-400">
                     {l2Account.tokens.map(token => `${formatAtomicAmount(token.amount)} ${token.mint}`).join(' · ')}

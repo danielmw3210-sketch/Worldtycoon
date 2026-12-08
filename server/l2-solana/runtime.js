@@ -27,6 +27,11 @@ export class Store {
   constructor(file) {
     if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
     this.db = new DatabaseSync(file);
+    if (file !== ':memory:') {
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+    } else {
+      this.db.exec('PRAGMA busy_timeout = 5000;');
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS blocks(slot INTEGER PRIMARY KEY, hash TEXT NOT NULL, json TEXT NOT NULL);
@@ -225,6 +230,11 @@ export class Runtime {
     // Admin (genesis treasury) earns a fixed reward on every block. It is unbacked emission, so it is
     // tracked in bridge/state.emitted and can never be bridged out beyond the vault's real L1 backing.
     if (this.cfg.adminBlockReward > 0n) this.reward(this.chain.treasury, this.cfg.adminBlockReward, `admin-block-reward:${slot}`);
+    if (this.cfg.playerSlotReward > 0n) {
+      for (const [, player] of this.game.list('gp/')) {
+        if (player?.address) this.reward(player.address, this.cfg.playerSlotReward, `player-slot-reward:${slot}`);
+      }
+    }
     const systemEvents = this.systemEvents.splice(0);
     this.chain.slot = slot;
     const stateRoot = this.stateRoot();
@@ -285,6 +295,7 @@ export class Runtime {
         .filter((t) => t.amount !== '0'),
       nftCount: this.store.list(`own/${addr}/`).length,
       stakingRewards: this.store.get(`stake/rewards/${addr}`) ?? '0',
+      slotRewards: this.store.get(`slotrewards/${addr}`) ?? '0',
       account: this.store.get(`acct/${addr}`),
     };
   }
@@ -297,6 +308,9 @@ export class Runtime {
     if (reason.startsWith('pos-')) {
       const current = BigInt(this.store.get(`stake/rewards/${addr}`) ?? '0');
       this.store.put(`stake/rewards/${addr}`, (current + amount).toString());
+    } else if (reason.startsWith('player-slot-reward:')) {
+      const current = BigInt(this.store.get(`slotrewards/${addr}`) ?? '0');
+      this.store.put(`slotrewards/${addr}`, (current + amount).toString());
     }
     if (emitted) {
       const b = this.bridgeState();

@@ -15,6 +15,7 @@ export const DEFAULTS = {
 
   slotMs: 1000, // 1 second blocks
   adminBlockReward: 10_000_000_000_000n, // 10 L2-NUM per block to the admin (genesis treasury)
+  playerSlotReward: 100_000_000n, // 0.0001 L2-NUM per slot (12 decimals) for every registered player
   slotsPerEpoch: 32,
   maxTxPerSlot: 256,
   recentBlockhashWindow: 150,

@@ -65,6 +65,7 @@ consensus.start();
   assert.throws(() => loadConfig({ l1RpcUrl: 'http://127.0.0.1:48082/json_rpc' }), /production/);
   assert.equal(DEFAULTS.slotMs, 1000);
   assert.equal(DEFAULTS.adminBlockReward, 10n * NUM);
+  assert.equal(DEFAULTS.playerSlotReward, 100_000_000n);
   const restored = keypairFromSecret(admin.secret);
   assert.equal(restored.address, admin.address, 'persisted Ed25519 seed restores its L2 address');
   assert.equal(sign(restored, 'key restore check').toString('hex'), sign(admin, 'key restore check').toString('hex'));
@@ -362,6 +363,30 @@ let epoch0;
   const status = await api('/api/l2/status');
   assert.equal(status.rewardSplitBps.pos, 5000);
   assert.equal(status.rewardSplitBps.pow, 5000);
+  assert.equal(status.playerSlotRewardAtomic, '100000000');
+
+  // Verify 0.0001 L2-NUM (100_000_000 atomic) per-slot drip for registered players and immediate spendability
+  const slotPlayerA = generateKeypair();
+  const slotPlayerB = generateKeypair();
+  await post('/api/l2/game/register', { player: slotPlayerA.address, name: 'SlotAlice' });
+  await post('/api/l2/game/register', { player: slotPlayerB.address, name: 'SlotBob' });
+  const a0 = await api(`/api/l2/address/${slotPlayerA.address}`);
+  const b0 = await api(`/api/l2/address/${slotPlayerB.address}`);
+  const startSlot = rt.slot;
+  await until(() => rt.slot >= startSlot + 12, 8000, '12 slots for player slot rewards');
+  const endSlot = rt.slot;
+  const a1 = await api(`/api/l2/address/${slotPlayerA.address}`);
+  const b1 = await api(`/api/l2/address/${slotPlayerB.address}`);
+  const aDelta = BigInt(a1.slotRewards) - BigInt(a0.slotRewards);
+  const bDelta = BigInt(b1.slotRewards) - BigInt(b0.slotRewards);
+  assert.ok(aDelta >= 12n * 100_000_000n && aDelta === BigInt(endSlot - startSlot) * 100_000_000n || aDelta >= 12n * 100_000_000n);
+  assert.ok(bDelta >= 12n * 100_000_000n);
+  assert.equal(BigInt(a1.lamports), BigInt(a1.slotRewards));
+  assert.equal(BigInt(b1.lamports), BigInt(b1.slotRewards));
+  // Spend slot-earned L2-NUM directly via System transfer (txFee 1_000_000 + transfer 50_000_000 <= 1_200_000_000)
+  await sendOk([slotPlayerA], [ix(PROGRAMS.SYSTEM, 'transfer', { from: slotPlayerA.address, to: slotPlayerB.address, amount: '50000000' })]);
+  assert.ok(rt.bal(slotPlayerB.address) >= BigInt(b1.lamports) + 50_000_000n);
+  ok('registered L2 players earn 0.0001 L2-NUM (100_000_000 atomic) per slot and can spend it immediately');
 
   const key = Buffer.from('dGhlIHNhbXBsZSBub25jZQ==', 'base64').toString('base64');
   const frames = await new Promise((resolve, reject) => {

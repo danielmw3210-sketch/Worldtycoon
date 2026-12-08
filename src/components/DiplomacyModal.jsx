@@ -102,7 +102,7 @@ export default function DiplomacyModal() {
     event.preventDefault();
     const partyB = treatyForm.partyType === 'guild'
       ? { type: 'guild', id: treatyForm.partyId }
-      : { type: 'player', id: treatyForm.partyId.trim().toLowerCase() };
+      : { type: 'player', id: treatyForm.partyId.replace(/^@/, '').trim().toLowerCase() };
     const target = treatyForm.type === 'joint_attack'
       ? (treatyForm.target.startsWith('guild:')
         ? { type: 'guild', id: treatyForm.target.slice(6) }
@@ -131,9 +131,8 @@ export default function DiplomacyModal() {
     event.preventDefault();
     const defender = warForm.partyType === 'guild'
       ? { type: 'guild', id: warForm.partyId }
-      : { type: 'player', id: warForm.partyId.trim().toLowerCase() };
-    const matchingPeace = treaties.some(treaty => treaty.type === 'peace' && treaty.status === 'ACTIVE' &&
-      treaty.parties.some(party => party.key === `${defender.type}:${defender.id}`));
+      : { type: 'player', id: warForm.partyId.replace(/^@/, '').trim().toLowerCase() };
+    const matchingPeace = selectedPeaceTreaties.length > 0;
     const penalty = forfeitAmount;
     busyAction(async () => {
       await request('/api/wars', {
@@ -248,8 +247,17 @@ export default function DiplomacyModal() {
               <select className={inputClass} value={treatyForm.type} onChange={event => setTreatyForm({ ...treatyForm, type: event.target.value })}>
                 <option value="peace">Peace Treaty (both collateral)</option><option value="joint_attack">Joint Attack Treaty</option><option value="trade_tribute">Trade / Tribute Treaty</option>
               </select>
-              <select className={inputClass} value={treatyForm.partyType} onChange={event => setTreatyForm({ ...treatyForm, partyType: event.target.value })}><option value="player">Counterparty player</option><option value="guild">Counterparty guild</option></select>
-              <input className={inputClass} required placeholder={treatyForm.partyType === 'guild' ? 'Guild ID' : 'Player username'} value={treatyForm.partyId} onChange={event => setTreatyForm({ ...treatyForm, partyId: event.target.value })} />
+              <select className={inputClass} value={treatyForm.partyType} onChange={event => setTreatyForm({ ...treatyForm, partyType: event.target.value, partyId: '' })}><option value="player">Counterparty player</option><option value="guild">Counterparty guild</option></select>
+              {treatyForm.partyType === 'guild' ? (
+                <select className={inputClass} required value={treatyForm.partyId} onChange={event => setTreatyForm({ ...treatyForm, partyId: event.target.value })}>
+                  <option value="">Select guild…</option>
+                  {guilds.filter(guild => guild.id !== myGuild?.id).map(guild => (
+                    <option key={guild.id} value={guild.id}>[{guild.tag}] {guild.name}</option>
+                  ))}
+                </select>
+              ) : (
+                <input className={inputClass} required placeholder="Player username" value={treatyForm.partyId} onChange={event => setTreatyForm({ ...treatyForm, partyId: event.target.value })} />
+              )}
               <input className={inputClass} required type="number" min="720" max="21600" step="1" value={treatyForm.durationBlocks} onChange={event => setTreatyForm({ ...treatyForm, durationBlocks: event.target.value })} aria-label="Treaty duration in blocks" />
               <input className={inputClass} required type="number" min="0.001" step="0.001" value={deposit} onChange={event => setDeposit(event.target.value)} aria-label="Your collateral in NUM" />
               {treatyForm.type === 'joint_attack' && <input className={inputClass} required placeholder="Target player or guild:<id>" value={treatyForm.target} onChange={event => setTreatyForm({ ...treatyForm, target: event.target.value })} />}
@@ -278,8 +286,17 @@ export default function DiplomacyModal() {
           {tab === 'wars' && <>
             <form onSubmit={submitWar} className={`${panelClass} grid gap-2 sm:grid-cols-2`}>
               <h3 className="sm:col-span-2 text-sm font-bold text-white">Declare War</h3>
-              <select className={inputClass} value={warForm.partyType} onChange={event => setWarForm({ ...warForm, partyType: event.target.value })}><option value="player">Enemy player</option><option value="guild">Enemy guild</option></select>
-              <input className={inputClass} required placeholder={warForm.partyType === 'guild' ? 'Guild ID' : 'Player username'} value={warForm.partyId} onChange={event => setWarForm({ ...warForm, partyId: event.target.value })} />
+              <select className={inputClass} value={warForm.partyType} onChange={event => setWarForm({ ...warForm, partyType: event.target.value, partyId: '' })}><option value="player">Enemy player</option><option value="guild">Enemy guild</option></select>
+              {warForm.partyType === 'guild' ? (
+                <select className={inputClass} required value={warForm.partyId} onChange={event => setWarForm({ ...warForm, partyId: event.target.value })}>
+                  <option value="">Select enemy guild…</option>
+                  {guilds.filter(guild => guild.id !== myGuild?.id).map(guild => (
+                    <option key={guild.id} value={guild.id}>[{guild.tag}] {guild.name}</option>
+                  ))}
+                </select>
+              ) : (
+                <input className={inputClass} required placeholder="Player username" value={warForm.partyId} onChange={event => setWarForm({ ...warForm, partyId: event.target.value })} />
+              )}
               {selectedPeaceTreaties.length > 0 && <label className="flex items-center gap-2 text-xs text-rose-200 sm:col-span-2"><input type="checkbox" checked={warForm.breakTreaty} onChange={event => setWarForm({ ...warForm, breakTreaty: event.target.checked })} />Break the active Peace Treaty and forfeit exactly {forfeitAmount.toFixed(3)} NUM collateral</label>}
               <button disabled={busy} className={`${buttonClass} sm:col-span-2`}>Declare War</button>
             </form>

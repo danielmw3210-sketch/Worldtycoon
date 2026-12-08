@@ -167,7 +167,9 @@ export class DiplomacyMethods {
       return { type: 'player', id, key: `player:${id}` };
     }
     if (value.type !== 'guild') throw new Error('Party type must be player or guild');
-    const guild = this.guilds?.[String(value.id)];
+    const rawGuild = String(value.id || '').trim();
+    const guild = this.guilds?.[rawGuild] ||
+      Object.values(this.guilds || {}).find(item => item.tag === rawGuild.toUpperCase() || item.name.toLowerCase() === rawGuild.toLowerCase());
     if (!guild) throw new Error('Guild not found');
     return { type: 'guild', id: guild.id, key: `guild:${guild.id}` };
   }

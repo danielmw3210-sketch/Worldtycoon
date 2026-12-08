@@ -27,11 +27,17 @@ export default function WarRoomCard({ war, guilds, battles, armies, plots, usern
   const log = battles || [];
   const winner = war.winner ? partyLabel({ type: war.winner.split(':')[0], id: war.winner.split(':').slice(1).join(':') }, guilds) : null;
   const partyKey = party => `${party?.type}:${party?.id}`;
-  const guildForUser = guilds.find(guild => guild.members?.some(member => member.username === username));
-  const myParty = guildForUser
-    ? { type: 'guild', id: guildForUser.id }
-    : { type: 'player', id: username };
+  const cleanUser = String(username || '').replace(/^@/, '').toLowerCase();
+  const guildForUser = guilds.find(guild => guild.members?.some(member => member.username === cleanUser));
+  const guildParty = guildForUser ? { type: 'guild', id: guildForUser.id } : null;
+  const playerParty = { type: 'player', id: cleanUser };
+  const isSideMine = side => partyKey(side) === partyKey(playerParty) || (guildParty && partyKey(side) === partyKey(guildParty));
+  const myParty = isSideMine(war.attacker) ? war.attacker : isSideMine(war.defender) ? war.defender : (guildParty || playerParty);
   const opposingParty = partyKey(myParty) === partyKey(war.attacker) ? war.defender : war.attacker;
+  const myGuildRole = myParty.type === 'guild'
+    ? guildForUser?.members?.find(member => member.username === cleanUser)?.role
+    : null;
+  const canResolve = myParty.type === 'player' || ['Leader', 'Officer'].includes(myGuildRole);
   const enemyMembers = partyMembers(opposingParty, guilds);
   const enemyPlots = (plots || []).filter(plot => {
     const owner = String(plot.controller || plot.castleOwner || plot.owner || '').replace(/^@/, '').toLowerCase();
@@ -40,10 +46,14 @@ export default function WarRoomCard({ war, guilds, battles, armies, plots, usern
     return plot.isClaimed && enemyMembers.includes(owner) && ownerParty === partyKey(opposingParty);
   });
   const idleArmies = (armies || []).filter(army => army.status === 'idle' && army.soldierIds?.length);
+  const firstArmyId = idleArmies[0]?.id || '';
+  const firstPlotId = enemyPlots[0]?.id || '';
+  const hasSelectedArmy = idleArmies.some(army => army.id === armyId);
+  const hasSelectedPlot = enemyPlots.some(plot => plot.id === targetPlotId);
   React.useEffect(() => {
-    if (!idleArmies.some(army => army.id === armyId)) setArmyId(idleArmies[0]?.id || '');
-    if (!enemyPlots.some(plot => plot.id === targetPlotId)) setTargetPlotId(enemyPlots[0]?.id || '');
-  }, [war.id, armyId, targetPlotId, idleArmies, enemyPlots]);
+    if (!hasSelectedArmy) setArmyId(firstArmyId);
+    if (!hasSelectedPlot) setTargetPlotId(firstPlotId);
+  }, [war.id, hasSelectedArmy, hasSelectedPlot, firstArmyId, firstPlotId]);
   const submitSurrender = () => {
     const amount = Number(reparationAmount) || 0;
     onResolve('surrender', amount > 0 ? { [reparationAsset]: amount } : {});
@@ -76,8 +86,10 @@ export default function WarRoomCard({ war, guilds, battles, armies, plots, usern
         <button type="button" className={buttonClass} onClick={() => setShowLog(value => !value)}>{showLog ? 'Hide' : 'Show'} battle log ({log.length})</button>
         {war.status === 'ACTIVE' && <>
           <button type="button" className={buttonClass} onClick={() => setLaunching(value => !value)}>{launching ? 'Close Battle Launch' : 'Launch Battle'}</button>
-          <button type="button" className={buttonClass} onClick={() => onResolve('peace')}>Sue for Peace</button>
-          <button type="button" className={buttonClass} onClick={() => setSurrendering(value => !value)}>{surrendering ? 'Close Surrender' : 'Surrender…'}</button>
+          {canResolve && <>
+            <button type="button" className={buttonClass} onClick={() => onResolve('peace')}>Sue for Peace</button>
+            <button type="button" className={buttonClass} onClick={() => setSurrendering(value => !value)}>{surrendering ? 'Close Surrender' : 'Surrender…'}</button>
+          </>}
         </>}
       </div>
       {war.status === 'ACTIVE' && launching && (

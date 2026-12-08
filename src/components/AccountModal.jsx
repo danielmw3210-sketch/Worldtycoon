@@ -37,6 +37,7 @@ export default function AccountModal() {
   }, [user?.username, user?.token]);
   const links = [
     { key: 'deeds', label: 'My Deeds', detail: 'Settlements, plots, income and resources', icon: MapPin, color: 'text-orange-300' },
+    { key: 'resources', label: 'Resources & Mint', detail: 'Mint settlement wood, metals, coins and bars on-chain', icon: Coins, color: 'text-emerald-300' },
     { key: 'peerage', label: 'Peerage', detail: 'Title and recruitment access', icon: Crown, color: 'text-amber-300' },
     { key: 'coins', label: 'Coin Collection', detail: 'Minted coins and serial numbers', icon: Coins, color: 'text-yellow-300' },
     { key: 'army', label: 'Army', detail: 'Recruit and command your soldiers', icon: ShieldCheck, color: 'text-rose-300' },

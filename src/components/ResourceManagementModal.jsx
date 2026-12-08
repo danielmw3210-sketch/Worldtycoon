@@ -20,6 +20,7 @@ function hourlyRate(plot, resource) {
 export default function ResourceManagementModal() {
   const {
     selectedPlot,
+    setSelectedPlot,
     plots,
     user,
     setActiveModal,
@@ -36,16 +37,23 @@ export default function ResourceManagementModal() {
   const [activeJob, setActiveJob] = useState(null);
   const [minting, setMinting] = useState(false);
 
+  const ownedPlots = useMemo(
+    () => (plots || []).filter(item => item.isClaimed && item.owner?.replace(/^@/, '').toLowerCase() === user?.username?.toLowerCase()),
+    [plots, user?.username]
+  );
+  const ownedSettlements = useMemo(
+    () => ownedPlots.filter(item => item.building?.type === 'peasant_lodge'),
+    [ownedPlots]
+  );
   const plot = useMemo(
-    () => plots.find(item => item.id === selectedPlot?.id) || selectedPlot,
-    [plots, selectedPlot]
+    () => (plots || []).find(item => item.id === selectedPlot?.id) || selectedPlot || ownedSettlements[0] || ownedPlots[0] || null,
+    [plots, selectedPlot, ownedSettlements, ownedPlots]
   );
   const isOwner = !!user?.username && plot?.owner?.replace(/^@/, '').toLowerCase() === user.username.toLowerCase();
   const stockpile = plot?.stockpile || {};
   const metalStock = Number(stockpile[metal]) || 0;
   const resourceStock = Number(stockpile[resource]) || 0;
   const hasMint = (plot?.structures || []).some(structure => structure.type === 'resource_mint');
-  const ownedPlots = plots.filter(item => item.isClaimed && item.owner?.replace(/^@/, '').toLowerCase() === user?.username?.toLowerCase());
   const fineGrams = (Number(weightGrams) || 0) * (Number(purity) || 0);
   const stockEntries = [
     ...RESOURCE_ORDER.filter(key => key in stockpile).map(key => [key, stockpile[key]]),
@@ -115,23 +123,62 @@ export default function ResourceManagementModal() {
     }
   };
 
-  if (!plot) return null;
+  if (!plot) {
+    return (
+      <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 game-modal-backdrop">
+        <section className="game-modal-panel w-full max-w-md rounded-2xl text-white">
+          <header className="game-modal-header flex items-center justify-between p-5">
+            <div className="flex items-center gap-3">
+              <GameSprite sprite={resourceIcon('mint_press')} className="game-art--small" />
+              <h2 className="font-black text-base">Resources & Minting</h2>
+            </div>
+            <button className="game-modal-close" onClick={() => setActiveModal(null)} aria-label="Close resource modal">
+              <X />
+            </button>
+          </header>
+          <div className="p-5 space-y-3 text-sm text-slate-300">
+            <p>You have not claimed a settlement plot yet. Claim a Peasant Lodge plot on the UK map, build a <b>Resource Mint</b>, and gather resources to mint fungible resource assets or silver/gold coins and bars.</p>
+            <button type="button" onClick={() => setActiveModal(null)} className="w-full py-2.5 rounded-lg bg-amber-700 hover:bg-amber-600 text-xs font-bold text-white">
+              Return to Map
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 game-modal-backdrop">
       <section className="game-modal-panel w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl text-white">
-        <header className="game-modal-header flex items-center justify-between p-5">
-          <div className="flex items-center gap-4">
+        <header className="game-modal-header flex items-center justify-between p-5 gap-3">
+          <div className="flex items-center gap-4 min-w-0">
             <GameSprite sprite={resourceIcon('mint_press')} className="game-art--large" />
-            <div>
+            <div className="min-w-0">
               <div className="text-[10px] font-mono uppercase tracking-widest text-amber-300">Plot Resources & Mint</div>
-              <h2 className="font-black text-lg leading-tight">{plot.name}</h2>
+              <h2 className="font-black text-lg leading-tight truncate">{plot.name}</h2>
               <p className="text-xs text-slate-400">{plot.label || plot.id}{plot.rarityName ? ` · ${plot.rarityName}` : ''}</p>
             </div>
           </div>
-          <button className="game-modal-close" onClick={() => setActiveModal('plot_details')} aria-label="Close resource modal">
-            <X />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {ownedPlots.length > 1 && (
+              <select
+                aria-label="Select settlement plot"
+                value={plot.id}
+                onChange={event => {
+                  const next = ownedPlots.find(item => item.id === event.target.value);
+                  if (next) setSelectedPlot(next);
+                }}
+                className="max-w-[180px] rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white"
+              >
+                {ownedPlots.map(item => (
+                  <option key={item.id} value={item.id}>{item.label || item.id} · {item.name}</option>
+                ))}
+              </select>
+            )}
+            <button className="game-modal-close" onClick={() => setActiveModal(selectedPlot ? 'plot_details' : null)} aria-label="Close resource modal">
+              <X />
+            </button>
+          </div>
         </header>
 
         <main className="p-5 space-y-5">
@@ -196,6 +243,11 @@ export default function ResourceManagementModal() {
                 </label>
                 <label className="text-xs text-slate-400">Amount (available: {resourceStock.toFixed(3)})
                   <input type="number" min="0.001" max={Math.min(resourceStock, 1000)} step="0.001" required value={weightGrams} onChange={event => setWeightGrams(event.target.value)} className="mt-1 w-full p-2 rounded bg-slate-950 border border-slate-700 text-white" />
+                  <span className="mt-1 flex items-center justify-end gap-1 text-[10px]">
+                    {[0.25, 0.5, 1].map(fraction => (
+                      <button key={fraction} type="button" disabled={resourceStock <= 0} onClick={() => setWeightGrams((Math.floor(Math.min(resourceStock, 1000) * fraction * 1000) / 1000).toString())} className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40">{fraction === 1 ? 'Max' : `${fraction * 100}%`}</button>
+                    ))}
+                  </span>
                 </label>
               </div>
             ) : <>
